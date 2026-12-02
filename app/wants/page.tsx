@@ -1,6 +1,6 @@
 'use client'
 
-// チート（docs/v2-spec.md 16章 4）：カレンダー・食べた／予定の一覧・よく食べるもの
+// チート（docs/v2-spec.md 16章 4）：いちばん上に「◯月のチート」のカード（v2.8.2 で今日の画面から移した）・カレンダー・食べた／予定の一覧
 // 予定に入れた食事のチートは、meal_logs にも hearty を保存する（今日の画面の🔥チートと同じ形）
 
 import { useEffect, useMemo, useState } from 'react'
@@ -8,15 +8,21 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { BottomNav } from '@/components/BottomNav'
 import { CheatItemPicker } from '@/components/CheatItemPicker'
+import { MonthMeshitameCard } from '@/components/MonthMeshitameCard'
+import { CheatHintSheet } from '@/components/CheatHintSheet'
+import { ExerciseSheet } from '@/components/ExerciseSheet'
 import {
   CHEAT_PLACE_LABELS,
   MEAL_CHOICE_EMOJI,
   MEAL_CHOICE_LABELS,
   WANT_KIND_LABELS,
+  type CheatHints,
+  type ExerciseLogRow,
   type GoalPlanRow,
   type MealLogRow,
   type MonthCheat,
   type MonthlyWantRow,
+  type WeightLog,
 } from '@/types'
 import { useReducePace } from '@/lib/reducePace'
 import { savePlannedHearty } from '@/lib/plannedCheat'
@@ -24,7 +30,10 @@ import { scheduleFriendSync } from '@/lib/friends'
 import {
   calcDailyIntakeFromPace,
   calcMealSlotTargets,
+  calcMonthCheatStatus,
+  calcMonthWeightChange,
   formatDateJST,
+  getCheatLoadFrom,
   getCheatEmoji,
   getCheatName,
   getCheatPlace,
@@ -52,15 +61,32 @@ export default function WantsPage() {
   const [addDate, setAddDate] = useState<string | null>(null) // null なら追加画面は閉じている
   const [mealLogs, setMealLogs] = useState<MealLogRow[]>([])
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  // 「◯月のチート」のカード（常に今月）：持ち越しのためにさかのぼって読む記録
+  const todayYear = Number(today.slice(0, 4))
+  const todayMonth = Number(today.slice(5, 7))
+  const loadFrom = getCheatLoadFrom(todayYear, todayMonth)
+  const monthStart = `${today.slice(0, 7)}-01`
+  const [statusMeals, setStatusMeals] = useState<MealLogRow[]>([])
+  const [exerciseLogs, setExerciseLogs] = useState<ExerciseLogRow[]>([])
+  const [weightLogs, setWeightLogs] = useState<WeightLog[]>([])
+  const [hints, setHints] = useState<CheatHints | null>(null)
+  const [walkSheet, setWalkSheet] = useState<number | null>(null) // ヒントの［記録する］：ウォーキングの分数
 
   useEffect(() => {
     async function load(userId: string) {
       setError(null)
-      const [{ data, error: qErr }, { data: goalData }] = await Promise.all([
-        supabase.from('monthly_wants').select('*').eq('user_id', userId).eq('is_active', true),
-        supabase.from('goal_plans').select('*').eq('user_id', userId).eq('is_active', true).maybeSingle(),
-      ])
+      const [{ data, error: qErr }, { data: goalData }, { data: mealData }, { data: exerciseData }, { data: weightData }] =
+        await Promise.all([
+          supabase.from('monthly_wants').select('*').eq('user_id', userId).eq('is_active', true),
+          supabase.from('goal_plans').select('*').eq('user_id', userId).eq('is_active', true).maybeSingle(),
+          supabase.from('meal_logs').select('*').eq('user_id', userId).gte('log_date', loadFrom).lte('log_date', today),
+          supabase.from('exercise_logs').select('*').eq('user_id', userId).gte('log_date', loadFrom).lte('log_date', today),
+          supabase.from('weight_logs').select('*').eq('user_id', userId).gte('measured_at', monthStart).lte('measured_at', today),
+        ])
       setGoal((goalData as GoalPlanRow) ?? null)
+      setStatusMeals((mealData as MealLogRow[]) || [])
+      setExerciseLogs((exerciseData as ExerciseLogRow[]) || [])
+      setWeightLogs((weightData as WeightLog[]) || [])
 
       if (qErr) {
         setError(
@@ -80,7 +106,7 @@ export default function WantsPage() {
       setUserId(user.id)
       load(user.id)
     })
-  }, [router, today])
+  }, [router, today, loadFrom, monthStart])
 
   // 食事のチートのコストに使う朝昼夜の目安。1日の目安 = 必要量 − 減らすペース（12-3）
   const { pace } = useReducePace(userId)
@@ -105,6 +131,21 @@ export default function WantsPage() {
     return () => { alive = false }
   }, [userId, year, month])
 
+  const status = useMemo(
+    () =>
+      calcMonthCheatStatus({
+        year: todayYear,
+        month: todayMonth,
+        today,
+        wants: rows,
+        mealLogs: statusMeals,
+        exerciseLogs,
+        slotTargets,
+      }),
+    [todayYear, todayMonth, today, rows, statusMeals, exerciseLogs, slotTargets]
+  )
+  const monthWeightDiffKg = useMemo(() => calcMonthWeightChange(weightLogs, today), [weightLogs, today])
+
   const prefix = `${year}-${String(month).padStart(2, '0')}`
   const monthCheats = useMemo(
     () => listCheatsInRange({ wants: rows, mealLogs, slotTargets, ...getMonthDateRange(year, month) }),
@@ -112,7 +153,7 @@ export default function WantsPage() {
   )
   const eaten = monthCheats.filter((c) => c.date <= today)
   const planned = monthCheats.filter((c) => c.date > today)
-  // 頻度ベース（週◯回）の登録：コストには数えず、よく食べるものとしてだけ使う
+  // 頻度ベース（週◯回）の登録：コストには数えず、一覧に出すだけ（v2.8.2）
   const frequent = useMemo(() => rows.filter((r) => r.scheduled_date == null && r.times_per_week != null), [rows])
 
   function shiftMonth(delta: number) {
@@ -147,7 +188,9 @@ export default function WantsPage() {
           .eq('slot', place)
           .eq('choice', 'hearty')
         if (delErr) setError(delErr.message)
-        setMealLogs((prev) => prev.filter((l) => !(l.log_date === row.scheduled_date && l.slot === place)))
+        const isRemoved = (l: MealLogRow) => l.log_date === row.scheduled_date && l.slot === place && l.choice === 'hearty'
+        setMealLogs((prev) => prev.filter((l) => !isRemoved(l)))
+        setStatusMeals((prev) => prev.filter((l) => !isRemoved(l)))
       }
     }
     setRows((prev) => prev.filter((r) => r.id !== row.id))
@@ -161,7 +204,11 @@ export default function WantsPage() {
     scheduleFriendSync(userId)
     try {
       const log = await savePlannedHearty(userId, row)
-      if (log) setMealLogs((prev) => [...prev.filter((l) => !(l.log_date === log.log_date && l.slot === log.slot)), log])
+      if (log) {
+        const replace = (prev: MealLogRow[]) => [...prev.filter((l) => !(l.log_date === log.log_date && l.slot === log.slot)), log]
+        setMealLogs(replace)
+        if (log.log_date <= today) setStatusMeals(replace)
+      }
     } catch (e) {
       setError((e as { message?: string }).message ?? '保存できませんでした')
     }
@@ -212,6 +259,19 @@ export default function WantsPage() {
           </h1>
           <p className="text-stone-500 text-sm mt-1">飲み会など、予定があるものはここに入れておきます</p>
         </header>
+
+        {/* ◯月のチート（16章・16-追記 v2.6.2〜v2.8.1。v2.8.2 で今日の画面から移した） */}
+        {!loading && (
+          <section className="mb-6">
+            <MonthMeshitameCard
+              month={todayMonth}
+              status={status}
+              monthWeightDiffKg={monthWeightDiffKg}
+              onOpenLog={() => router.push('/log')}
+              onOpenHints={setHints}
+            />
+          </section>
+        )}
 
         <div className="flex items-center justify-between mb-4">
           <button type="button" onClick={() => shiftMonth(-1)} aria-label="前の月" className="text-stone-500 px-2 py-1">‹</button>
@@ -277,7 +337,7 @@ export default function WantsPage() {
             {frequent.length > 0 && (
               <section className="mb-6">
                 <h2 className="text-sm font-semibold text-stone-300 mb-1">よく食べるもの</h2>
-                <p className="text-stone-600 text-xs mb-3">チートを足すとき、すぐ選べるように上に出します</p>
+                <p className="text-stone-600 text-xs mb-3">前に週◯回で登録したものです（数には入りません）</p>
                 <ul className="space-y-2">
                   {frequent.map((w) => (
                     <li key={w.id} className="flex items-center justify-between bg-stone-900 rounded-2xl px-4 py-3">
@@ -317,6 +377,32 @@ export default function WantsPage() {
           target={{ kind: 'plan', date: addDate }}
           onClose={() => setAddDate(null)}
           onSaved={handlePlanned}
+        />
+      )}
+
+      {hints && (
+        <CheatHintSheet
+          hints={hints}
+          onClose={() => setHints(null)}
+          onRecordWalk={(minutes) => {
+            // シートを閉じてから、うごための画面をウォーキング・その分数で開く（今日の記録として）
+            setHints(null)
+            setWalkSheet(minutes)
+          }}
+        />
+      )}
+
+      {walkSheet !== null && userId && (
+        <ExerciseSheet
+          userId={userId}
+          logDate={today}
+          initial={{ type: 'walking', minutes: walkSheet }}
+          onClose={() => setWalkSheet(null)}
+          onSaved={(row) => {
+            setWalkSheet(null)
+            setExerciseLogs((prev) => [...prev, row])
+            scheduleFriendSync(userId)
+          }}
         />
       )}
 

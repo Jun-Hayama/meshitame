@@ -56,6 +56,7 @@ import {
   FootprintLook,
   CheatCount,
   FriendProgressData,
+  TodayShare,
 } from '@/types'
 import {
   WANT_KIND_EMOJI,
@@ -98,8 +99,9 @@ import {
   CHART_WEIGHT_HALF_RANGE_KG,
   CHART_WEIGHT_EXPAND_PAD_KG,
   CARRYOVER_LOOKBACK_MONTHS,
-  FREQUENT_ITEM_DAYS,
-  FREQUENT_ITEM_MAX,
+  QUICK_CHEAT_DAYS,
+  QUICK_CHEAT_MAX,
+  QUICK_CHEAT_DEFAULTS,
   CHEAT_BAR_SHORT_MIN_RATIO,
   EASY_WALK_MAX_KCAL,
   EASY_WALK_STEP_MINUTES,
@@ -668,7 +670,7 @@ export function sumCheatItemsKcal(items: Pick<CheatItemSelection, 'kcal' | 'qty'
   return items.reduce((sum, i) => sum + i.kcal * i.qty, 0)
 }
 
-// 食事のチート（replace）：合計 − その食事の目安（下回るときは0）/ 追加チート（addon）：合計そのまま
+// 食事のチート（replace）：合計 − その食事の目安（下回るときは0）/ すきまチート（addon）：合計そのまま
 export function calcCheatCost(cheatType: CheatType, totalKcal: number, slotTargetKcal: number): number {
   return cheatType === 'replace' ? Math.max(0, totalKcal - slotTargetKcal) : totalKcal
 }
@@ -729,12 +731,12 @@ export function getMonthDateRange(year: number, month: number): { from: string; 
   return { from: `${prefix}-01`, to: `${prefix}-${String(getDaysInMonth(year, month)).padStart(2, '0')}` }
 }
 
-// 足した場所：食事のチート（cheat_type = replace）は朝・昼・夜（未指定は夜）。それ以外は追加チート
+// 足した場所：食事のチート（cheat_type = replace）は朝・昼・夜（未指定は夜）。それ以外はすきまチート
 export function getCheatPlace(row: Pick<MonthlyWantRow, 'cheat_type' | 'replace_slot'>): CheatPlace {
   return row.cheat_type === 'replace' ? (row.replace_slot ?? 'dinner') : 'extra'
 }
 
-// 同じ日の並び：朝・昼・夜・追加チート
+// 同じ日の並び：朝・昼・夜・すきまチート
 const PLACE_ORDER: CheatPlace[] = ['morning', 'lunch', 'dinner', 'extra']
 
 // 日付のあるチート（頻度ベース以外）
@@ -790,7 +792,7 @@ function cheatFromHearty(e: HeartyCheatEntry): MonthCheat {
   return { kind: 'hearty', key: `hearty:${e.date}:${e.slot}`, date: e.date, place: e.slot, costKcal: e.costPt, row: null }
 }
 
-// なかったことにする順番：日付の早い順、同じ日は朝・昼・夜・追加チート、さらに登録順
+// なかったことにする順番：日付の早い順、同じ日は朝・昼・夜・すきまチート、さらに登録順
 function compareCheats(a: MonthCheat, b: MonthCheat): number {
   return (
     a.date.localeCompare(b.date) ||
@@ -946,6 +948,121 @@ export function detectNewlyCleared(before: MonthCheatStatus, after: MonthCheatSt
   const cleared = new Set(before.entries.filter((e) => e.cleared).map((e) => e.cheat.key))
   const added = after.entries.filter((e) => e.cleared && !cleared.has(e.cheat.key))
   return added.length > 0 ? added[added.length - 1].cheat : null
+}
+
+// --- v2.8.2 今日の分 ---
+
+// 予定のチートを n 日に配ったときの k 日目（1始まり）の分。n 日分の合計がもとの kcal とぴったり合う
+export function splitPlannedShare(kcal: number, k: number, n: number): number {
+  return Math.round((kcal * k) / n) - Math.round((kcal * (k - 1)) / n)
+}
+
+// 登録した日（日本時間）。読めないときは null
+function registeredDate(row: Pick<MonthlyWantRow, 'created_at'>): string | null {
+  if (!row.created_at) return null
+  const t = new Date(row.created_at)
+  return Number.isNaN(t.getTime()) ? null : formatDateJST(t)
+}
+
+// 予定のチート：チートの日より前に登録したもの（登録日が読めない古い行も予定として月初から配る）
+// 当日のチート：チートの日の当日・あとに登録したもの。品なしの🔥チートはいつも当日（予定に入れるときは品を選ぶため）
+function isPlannedCheat(cheat: MonthCheat): boolean {
+  if (cheat.kind === 'carryover') return true
+  if (cheat.kind === 'hearty' || !cheat.row) return false
+  const reg = registeredDate(cheat.row)
+  return reg === null || reg < cheat.date
+}
+
+// 今日の分（v2.8.2）：月の1日から date まで1日ずつ
+// 今日の分(d) = 予定の1日分(d) ＋ 当日のチート(d) ＋ 前の日からの残り(d)、前の日からの残り(d+1) = 今日の分(d) − 貯めた分(d)
+// 予定の1日分：予定のチート1件ごとに、登録日（月初より前なら月初）から月末までの日数で割って毎日に配る。先月からの持ち越しは月初から
+// 残りはマイナス（多めに貯めた分）にもなり、次の日の今日の分から引く。月末に残ったマイナスは翌月へ持ち越さない
+export function calcTodayShare(input: {
+  date: string // 表示している日（YYYY-MM-DD）
+  wants: MonthlyWantRow[]
+  mealLogs: { log_date: string; slot: MealSlot; choice: MealChoice }[] // getCheatLoadFrom の日から読む（持ち越しのため）
+  exerciseLogs: { log_date: string; points: number }[]
+  slotTargets: Pick<MealSlotTarget, 'slot' | 'kcal'>[]
+}): TodayShare {
+  const { date, wants, mealLogs, exerciseLogs, slotTargets } = input
+  const year = Number(date.slice(0, 4))
+  const month = Number(date.slice(5, 7))
+  const { from, to } = getMonthDateRange(year, month)
+  const carry = calcCarryover({ year, month, today: date, wants, mealLogs, exerciseLogs, slotTargets })
+  const replacedMealKeys = getReplacedMealKeys(wants)
+
+  // 予定：{ kcal, 配りはじめる日 }。当日：日付ごとの kcal
+  const planned: { kcal: number; start: string }[] = carry.kcal > 0 ? [{ kcal: carry.kcal, start: from }] : []
+  const sameDayByDate = new Map<string, number>()
+  let cheatCount = carry.kcal > 0 ? 1 : 0
+  for (const cheat of listCheatsInRange({ wants, mealLogs, slotTargets, from, to })) {
+    if (isPlannedCheat(cheat)) {
+      const reg = cheat.row ? registeredDate(cheat.row) : null
+      const start = reg !== null && reg > from ? reg : from
+      planned.push({ kcal: cheat.costKcal, start })
+      if (start <= date) cheatCount += 1
+    } else {
+      sameDayByDate.set(cheat.date, (sameDayByDate.get(cheat.date) ?? 0) + cheat.costKcal)
+      if (cheat.date <= date) cheatCount += 1
+    }
+  }
+
+  let rest = 0 // 前の日からの残り（マイナスは多めに貯めた分）
+  let knownCheatKcal = 0 // date までにわかっているチートの合計（予定は全額）
+  let savedTotal = 0
+  for (const p of planned) if (p.start <= date) knownCheatKcal += p.kcal
+
+  for (let day = from; ; day = addDaysToDateStr(day, 1)) {
+    let plannedShare = 0
+    for (const p of planned) {
+      if (p.start > day) continue
+      plannedShare += splitPlannedShare(p.kcal, daysBetween(p.start, day) + 1, daysBetween(p.start, to) + 1)
+    }
+    const sameDay = sameDayByDate.get(day) ?? 0
+    knownCheatKcal += sameDay
+    const saved = calcEarnedBreakdown({ from: day, to: day, mealLogs, exerciseLogs, replacedMealKeys }).totalPt
+    savedTotal += saved
+    const raw = plannedShare + sameDay + rest
+    if (day >= date) {
+      const target = Math.max(0, raw)
+      const hasCheats = cheatCount > 0
+      return {
+        target,
+        saved,
+        remaining: Math.max(0, target - saved),
+        extra: Math.max(0, saved - target),
+        breakdown: {
+          plannedShare,
+          sameDay,
+          carryOver: Math.max(0, rest),
+          priorExtra: Math.min(Math.max(0, -rest), plannedShare + sameDay),
+        },
+        nextCarry: raw - saved,
+        monthAllDone: hasCheats && knownCheatKcal <= savedTotal,
+        hasCheats,
+      }
+    }
+    rest = raw - saved
+  }
+}
+
+// メシため・うごためのトーストの頭：「🐷 メシため」「🏃 うごため 30分」
+function describeRecordHead(record: RecordToastInput): string {
+  return record.kind === 'meshitame'
+    ? `${MEAL_CHOICE_EMOJI.light} ${MEAL_CHOICE_LABELS.light}`
+    : `${EXERCISE_EMOJI} ${EXERCISE_LABEL} ${describeExerciseAmount(record.log)}`
+}
+
+// 今日の分のトースト（v2.8.2）。record があれば頭に「🐷 メシため。」をつける
+// 月の分がぜんぶ → 「今月のチート分、貯熱完了！」／届いていない → 「今日の分まで、あと60kcal」
+// 多め → 「＋90kcal 多めに貯めました」／ちょうど → 「今日の分、貯まりました」／チートなし → 「今日は ＋150kcal 貯めました」
+export function describeTodayShareToast(share: TodayShare, record?: RecordToastInput): string {
+  const head = record ? `${describeRecordHead(record)}。` : ''
+  if (share.monthAllDone) return `${head}今月のチート分、貯熱完了！`
+  if (!share.hasCheats) return share.saved > 0 ? `${head}今日は ＋${formatKcal(share.saved)}kcal 貯めました` : `${head}今日の分はありません`
+  if (share.remaining > 0) return `${head}今日の分まで、あと${formatKcal(share.remaining)}kcal`
+  if (share.extra > 0) return `${head}＋${formatKcal(share.extra)}kcal 多めに貯めました`
+  return `${head}今日の分、貯まりました`
 }
 
 // --- 16. 名前・絵文字・文言 ---
@@ -1143,45 +1260,9 @@ export function pickSavedEquivalent(kcal: number): (typeof WEEK_EARNED_EQUIVALEN
   return [...WEEK_EARNED_EQUIVALENTS].reverse().find((e) => e.pt <= kcal) ?? null
 }
 
-// 「🐷 メシため。ビール1本ぶんです」
-export function describeMeshitameToast(): string {
-  const eq = pickSavedEquivalent(TAMEMESHI_PT)
-  return `${MEAL_CHOICE_EMOJI.light} ${MEAL_CHOICE_LABELS.light}。${eq ? `${eq.label}ぶんです` : ''}`
-}
-
-// 「🏃 うごため 30分。ビール1本ぶんです」（届かないときは「🏃 うごため 10分。」）
-export function describeExerciseToast(log: Pick<ExerciseLogRow, 'exercise_type' | 'minutes' | 'steps' | 'points'>): string {
-  const eq = pickSavedEquivalent(log.points)
-  return `${EXERCISE_EMOJI} ${EXERCISE_LABEL} ${describeExerciseAmount(log)}。${eq ? `${eq.label}ぶんです` : ''}`
-}
-
 // トーストの「30分」「8,000歩」
 function describeExerciseAmount(log: Pick<ExerciseLogRow, 'exercise_type' | 'minutes' | 'steps'>): string {
   return log.exercise_type === 'steps' ? `${(log.steps ?? 0).toLocaleString('ja-JP')}歩` : `${log.minutes ?? 0}分`
-}
-
-// --- 16-追記 v2.6.3 記録のトースト ---
-
-// メシため・うごためを保存したあとのトースト（1つだけ）。before / after はその記録の前後の状態
-// 1. なかったことになった → 「{チート名}、なかったことに。」
-// 2. まだの分が残る → 「🐷 メシため。あと15kcalです」
-// 3. 今月のチートも予定もない → 「🐷 メシため。ビール1本ぶんです」
-// 4. 今月のチートはなく、今日より後に予定がある → 「🐷 メシため。28日の焼肉まで、あと300kcalです」／「…は、もう準備OKです」
-// 5. それ以外（今月のチートはぜんぶなかったことになっている）→ 「🐷 メシため。今月のチートは、ぜんぶなかったことに。」（16-追記 v2.6.4）
-export function describeRecordToast(record: RecordToastInput, before: MonthCheatStatus, after: MonthCheatStatus): string {
-  const cleared = detectNewlyCleared(before, after)
-  if (cleared) return `${getCheatName(cleared)}、なかったことに。`
-  const head =
-    record.kind === 'meshitame'
-      ? `${MEAL_CHOICE_EMOJI.light} ${MEAL_CHOICE_LABELS.light}`
-      : `${EXERCISE_EMOJI} ${EXERCISE_LABEL} ${describeExerciseAmount(record.log)}`
-  if (after.pendingKcal > 0) return `${head}。あと${formatKcal(after.pendingKcal)}kcalです`
-  if (after.eatenKcal === 0) {
-    const plan = after.planned[0]
-    if (plan) return `${head}。${describePlannedLine(plan)}です`
-    return record.kind === 'meshitame' ? describeMeshitameToast() : describeExerciseToast(record.log)
-  }
-  return `${head}。今月のチートは、ぜんぶなかったことに。`
 }
 
 // --- 18-追記 v2.8.1 うごための4つのボタンと時間 ---
@@ -1219,33 +1300,43 @@ export function buildQuickExercises(presets: ExercisePresets): QuickExercise[] {
   return QUICK_EXERCISE_TYPES.map((type) => ({ type, minutes: presets[type] }))
 }
 
-// --- 16. よく食べるもの（直近60日に記録した回数の多い順。頻度ベースで登録済みの品も入れる） ---
+// --- v2.8.2 すきまチートのワンタップ ---
 
-export function pickFrequentCheatItems(
-  rows: Pick<MonthlyWantRow, 'items' | 'scheduled_date' | 'times_per_week' | 'is_active'>[],
+// 直近60日のすきまチートで足した回数の多い品から3つ（同じ回数なら最近のもの）。足りない分は決まった品で埋める
+export function pickQuickCheatItems(
+  rows: Pick<MonthlyWantRow, 'items' | 'scheduled_date' | 'is_active' | 'cheat_type' | 'replace_slot' | 'created_at'>[],
   today: string,
-  days = FREQUENT_ITEM_DAYS,
-  limit = FREQUENT_ITEM_MAX
+  days = QUICK_CHEAT_DAYS,
+  limit = QUICK_CHEAT_MAX
 ): Omit<CheatItemSelection, 'qty'>[] {
   const from = addDaysToDateStr(today, -(days - 1))
-  const counts = new Map<string, { item: Omit<CheatItemSelection, 'qty'>; count: number; order: number }>()
-  let order = 0
+  const counts = new Map<string, { item: Omit<CheatItemSelection, 'qty'>; count: number; last: string }>()
   for (const row of rows) {
-    if (row.is_active === false) continue
-    const inRange = row.scheduled_date != null && row.scheduled_date >= from && row.scheduled_date <= today
-    const frequency = row.scheduled_date == null && (row.times_per_week ?? 0) > 0
-    if (!inRange && !frequency) continue
+    if (row.is_active === false || getCheatPlace(row) !== 'extra') continue
+    if (row.scheduled_date == null || row.scheduled_date < from || row.scheduled_date > today) continue
+    const when = `${row.scheduled_date}|${row.created_at ?? ''}`
     for (const i of row.items ?? []) {
       const key = `${i.genre}:${i.name}`
       const found = counts.get(key)
-      if (found) found.count += 1
-      else counts.set(key, { item: { genre: i.genre, name: i.name, kcal: i.kcal }, count: 1, order: order++ })
+      if (found) {
+        found.count += 1
+        if (when > found.last) found.last = when
+      } else {
+        counts.set(key, { item: { genre: i.genre, name: i.name, kcal: i.kcal }, count: 1, last: when })
+      }
     }
   }
-  return [...counts.values()]
-    .sort((a, b) => b.count - a.count || a.order - b.order)
+  const picked = [...counts.values()]
+    .sort((a, b) => b.count - a.count || b.last.localeCompare(a.last))
     .slice(0, limit)
     .map((x) => x.item)
+  for (const d of QUICK_CHEAT_DEFAULTS) {
+    if (picked.length >= limit) break
+    if (picked.some((p) => p.genre === d.genre && p.name === d.name)) continue
+    const item = CHEAT_ITEMS.find((i) => i.genre === d.genre && i.name === d.name)
+    if (item) picked.push({ genre: item.genre, name: item.name, kcal: item.kcal })
+  }
+  return picked
 }
 
 // --- 12-5. 週（月曜〜日曜・日本時間。月をまたいでも日付で集計する） ---
@@ -1353,7 +1444,7 @@ export function buildLogDays(input: {
     const dayCheats: LogEntry[] = cheats
       .filter((c) => c.date === d)
       .map((cheat) => ({ kind: 'cheat', cheat, kcal: cheat.costKcal }))
-    // 朝・昼・夜・追加チートの順（同じ食事はメシため → チート）
+    // 朝・昼・夜・すきまチートの順（同じ食事はメシため → チート）
     const placed = [...meals, ...dayCheats].sort((a, b) => {
       const place = (e: LogEntry) => (e.kind === 'meal' ? e.log.slot : e.kind === 'cheat' ? e.cheat.place : 'extra')
       return PLACE_ORDER.indexOf(place(a)) - PLACE_ORDER.indexOf(place(b))
@@ -1774,7 +1865,7 @@ function waterHeavyItemsOfRow(row: Pick<MonthlyWantRow, 'id' | 'items' | 'kind' 
   })
 }
 
-// 印つきの品を1つ以上含むチートの行か（食事のチートでも追加チートでも）
+// 印つきの品を1つ以上含むチートの行か（食事のチートでもすきまチートでも）
 export function isWaterHeavyRow(row: Pick<MonthlyWantRow, 'id' | 'items' | 'kind' | 'label'>): boolean {
   return waterHeavyItemsOfRow(row).length > 0
 }

@@ -1,7 +1,8 @@
 'use client'
 
 // チートを足す画面（docs/v2-spec.md 16章）。どこから足したかで数え方が決まる
-// meal：🔥チート（その食事の代わり。品なしでも保存OK）/ extra：追加チート / plan：予定に入れる（日付・食事を選ぶ）
+// meal：🔥チート（その食事の代わり。品なしでも保存OK）/ extra：すきまチート / plan：予定に入れる（日付・食事を選ぶ）
+// どこから開いても、最初から検索欄とジャンルの一覧を出す（v2.8.2。よく食べるもののボタンはなくした）
 // monthly_wants の行だけを保存する。🔥チートの meal_logs（hearty）は呼び出し側で保存する
 
 import { useEffect, useMemo, useState } from 'react'
@@ -24,7 +25,6 @@ import {
   getCheatKind,
   getCheatPlace,
   getMonthlyWantRowCost,
-  pickFrequentCheatItems,
   sortCheatItemsByUsage,
   sumCheatItemsKcal,
 } from '@/lib/calories'
@@ -66,7 +66,7 @@ export function CheatItemPicker({
   target: CheatPickerTarget
   editing?: MonthlyWantRow | null // 直すチート（meal・extra）
   canRemove?: boolean // 「取り消す」を出す（editing がなくても、品なしの🔥チートがあるとき）
-  // plan の日付の範囲・選べる食事・見出し・ボタン名（一緒に食べる約束：明日から60日以内・昼／夜／追加チート）
+  // plan の日付の範囲・選べる食事・見出し・ボタン名（一緒に食べる約束：明日から60日以内・昼／夜／すきまチート）
   planOptions?: { min: string; max: string; places: CheatPlace[]; title?: string; submitLabel?: string }
   onClose: () => void
   onSaved: (row: MonthlyWantRow | null) => void // meal で品を選ばなかったときは null
@@ -81,7 +81,6 @@ export function CheatItemPicker({
   const [selections, setSelections] = useState<CheatItemSelection[]>(editing?.items ?? [])
   const [customs, setCustoms] = useState<CustomCheatItemRow[]>([])
   const [history, setHistory] = useState<HistoryRow[]>([])
-  const [showList, setShowList] = useState(false)
   const [showFree, setShowFree] = useState(false)
   const [freeName, setFreeName] = useState('')
   const [freeKcal, setFreeKcal] = useState('')
@@ -118,7 +117,6 @@ export function CheatItemPicker({
     ],
     [customs]
   )
-  const frequent = useMemo(() => pickFrequentCheatItems(history, today), [history, today])
 
   const listed = useMemo(() => {
     const q = search.trim()
@@ -152,7 +150,7 @@ export function CheatItemPicker({
       : target.kind === 'meal'
       ? `${MEAL_NAMES[target.slot]}をチートに`
       : target.kind === 'extra'
-        ? '追加チートを足す'
+        ? 'すきまチートを足す'
         : '予定に入れる'
   const note = PLACE_NOTES[isMeal ? 'meal' : 'extra']
 
@@ -267,7 +265,6 @@ export function CheatItemPicker({
 
   const chip = (on: boolean) =>
     `px-3 py-1.5 rounded-xl text-xs ${on ? 'bg-amber-400 text-stone-950 font-bold' : 'bg-stone-800 text-stone-400'}`
-  const selectedKeys = new Set(selections.map(itemKey))
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60" onClick={onClose}>
@@ -300,27 +297,6 @@ export function CheatItemPicker({
               {places.map((p) => (
                 <button key={p} type="button" onClick={() => setPlace(p)} className={`flex-1 ${chip(place === p)}`}>
                   {CHEAT_PLACE_LABELS[p]}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* よく食べるもの（1タップで選ぶ） */}
-        {frequent.length > 0 && (
-          <div className="mb-4">
-            <p className="text-stone-500 text-xs mb-1.5">よく食べるもの</p>
-            <div className="flex flex-wrap gap-1.5">
-              {frequent.map((i) => (
-                <button
-                  key={itemKey(i)}
-                  type="button"
-                  onClick={() => addItem(i)}
-                  className={`px-3 py-1.5 rounded-full text-xs ${
-                    selectedKeys.has(itemKey(i)) ? 'bg-amber-400/20 text-amber-400 ring-1 ring-amber-400' : 'bg-stone-800 text-stone-300'
-                  }`}
-                >
-                  {CHEAT_GENRE_MAP[i.genre as CheatGenre]?.emoji} {i.name}
                 </button>
               ))}
             </div>
@@ -360,77 +336,69 @@ export function CheatItemPicker({
           </ul>
         )}
 
-        {/* 品の一覧 */}
-        {showList || frequent.length === 0 ? (
-          <>
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="名前で探す"
-              className="w-full bg-stone-950 border border-stone-800 rounded-2xl px-4 py-2.5 text-sm mb-3"
-            />
-            {!search.trim() && (
-              <div className="flex gap-1.5 overflow-x-auto pb-2 mb-2 -mx-1 px-1">
-                {CHEAT_GENRES.map((g) => (
-                  <button
-                    key={g.genre}
-                    type="button"
-                    onClick={() => setGenre(g.genre)}
-                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs ${
-                      genre === g.genre ? 'bg-amber-400 text-stone-950 font-bold' : 'bg-stone-800 text-stone-400'
-                    }`}
-                  >
-                    {g.emoji} {g.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-1.5 mb-3">
-              {listed.map((i) => (
-                <button key={itemKey(i)} type="button" onClick={() => addItem(i)} className="bg-stone-800 rounded-xl px-3 py-2 text-left">
-                  <p className="text-sm leading-tight">{i.name}</p>
-                  <p className="text-stone-500 text-[11px]">
-                    {i.topping ? '追加 ' : ''}
-                    {i.kcal}kcal{i.custom ? ' · 自分で追加' : ''}
-                  </p>
+        {/* 品の一覧（最初から出す） */}
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="名前で探す"
+            className="w-full bg-stone-950 border border-stone-800 rounded-2xl px-4 py-2.5 text-sm mb-3"
+          />
+          {!search.trim() && (
+            <div className="flex gap-1.5 overflow-x-auto pb-2 mb-2 -mx-1 px-1">
+              {CHEAT_GENRES.map((g) => (
+                <button
+                  key={g.genre}
+                  type="button"
+                  onClick={() => setGenre(g.genre)}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs ${
+                    genre === g.genre ? 'bg-amber-400 text-stone-950 font-bold' : 'bg-stone-800 text-stone-400'
+                  }`}
+                >
+                  {g.emoji} {g.label}
                 </button>
               ))}
             </div>
-
-            {showFree ? (
-              <div className="bg-stone-950 rounded-2xl p-3 mb-4">
-                <p className="text-stone-500 text-xs mb-2">{CHEAT_GENRE_MAP[genre].label} に足す（次から一覧に出ます）</p>
-                <div className="flex gap-2">
-                  <input
-                    value={freeName}
-                    onChange={(e) => setFreeName(e.target.value)}
-                    placeholder="名前"
-                    className="flex-1 min-w-0 bg-stone-900 border border-stone-800 rounded-xl px-3 py-2 text-sm"
-                  />
-                  <input
-                    value={freeKcal}
-                    onChange={(e) => setFreeKcal(e.target.value)}
-                    inputMode="numeric"
-                    placeholder="kcal"
-                    className="w-20 bg-stone-900 border border-stone-800 rounded-xl px-3 py-2 text-sm"
-                  />
-                  <button type="button" onClick={addFreeItem} className="bg-amber-400 text-stone-950 rounded-xl px-3 text-sm font-bold">
-                    足す
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button type="button" onClick={() => setShowFree(true)} className="text-amber-400 text-xs mb-4">
-                ＋ 一覧にないものを入れる
+          )}
+          <div className="grid grid-cols-2 gap-1.5 mb-3">
+            {listed.map((i) => (
+              <button key={itemKey(i)} type="button" onClick={() => addItem(i)} className="bg-stone-800 rounded-xl px-3 py-2 text-left">
+                <p className="text-sm leading-tight">{i.name}</p>
+                <p className="text-stone-500 text-[11px]">
+                  {i.topping ? '追加 ' : ''}
+                  {i.kcal}kcal{i.custom ? ' · 自分で追加' : ''}
+                </p>
               </button>
-            )}
-          </>
-        ) : (
-          <button type="button" onClick={() => setShowList(true)} className="text-amber-400 text-xs mb-4">
-            ほかのものを探す
-          </button>
-        )}
+            ))}
+          </div>
+
+          {showFree ? (
+            <div className="bg-stone-950 rounded-2xl p-3 mb-4">
+              <p className="text-stone-500 text-xs mb-2">{CHEAT_GENRE_MAP[genre].label} に足す（次から一覧に出ます）</p>
+              <div className="flex gap-2">
+                <input
+                  value={freeName}
+                  onChange={(e) => setFreeName(e.target.value)}
+                  placeholder="名前"
+                  className="flex-1 min-w-0 bg-stone-900 border border-stone-800 rounded-xl px-3 py-2 text-sm"
+                />
+                <input
+                  value={freeKcal}
+                  onChange={(e) => setFreeKcal(e.target.value)}
+                  inputMode="numeric"
+                  placeholder="kcal"
+                  className="w-20 bg-stone-900 border border-stone-800 rounded-xl px-3 py-2 text-sm"
+                />
+                <button type="button" onClick={addFreeItem} className="bg-amber-400 text-stone-950 rounded-xl px-3 text-sm font-bold">
+                  足す
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setShowFree(true)} className="text-amber-400 text-xs mb-4">
+              ＋ 一覧にないものを入れる
+            </button>
+          )}
 
         {/* 数える kcal */}
         <div className="bg-amber-400/10 border border-amber-400/30 rounded-2xl px-4 py-3 mb-4">
@@ -487,7 +455,7 @@ export function CheatItemPicker({
   )
 }
 
-// 行が食事のチートか追加チートか（一覧の表示用）
+// 行が食事のチートかすきまチートか（一覧の表示用）
 export function describeCheatPlace(row: Pick<MonthlyWantRow, 'cheat_type' | 'replace_slot'>): string {
   return CHEAT_PLACE_LABELS[getCheatPlace(row)]
 }

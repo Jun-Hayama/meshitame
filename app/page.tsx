@@ -7,7 +7,7 @@ import { BottomNav } from '@/components/BottomNav'
 import {
   MEAL_CHOICE_EMOJI,
   MEAL_CHOICE_LABELS,
-  type CheatHints,
+  type CheatItemSelection,
   type ExerciseLogRow,
   type ExerciseType,
   type GoalPlanRow,
@@ -24,28 +24,30 @@ import {
   calcDailyIntakeFromPace,
   calcExercisePoints,
   calcMealSlotTargets,
-  calcMonthWeightChange,
+  calcTodayShare,
   describeDayExercises,
   calcMonthCheatStatus,
   getCheatLoadFrom,
   calcWeightAverage,
   calcWaterRetention,
-  describeRecordToast,
+  describeTodayShareToast,
   describeWaterReturnToast,
   describeWaterTodayLine,
   listWaterHeavyDays,
-  detectNewlyCleared,
   addDaysToDateStr,
   formatDateJST,
   formatMonthDayWeekday,
   getCheatItemEmojis,
-  getCheatName,
+  buildCheatLabel,
+  getCheatKind,
   getCheatPlace,
   getCheatRowEmoji,
   getRecordableDateRange,
+  isRecordableDate,
   isWeightRisingThreeWeeks,
   buildQuickExercises,
   normalizeExercisePresets,
+  pickQuickCheatItems,
   shouldShowWeightReassurance,
 } from '@/lib/calories'
 import {
@@ -65,10 +67,10 @@ import { useReducePace } from '@/lib/reducePace'
 import { useExercisePresets } from '@/lib/exercisePresets'
 import { useMilestones } from '@/lib/milestones'
 import { MilestoneCards } from '@/components/MilestoneCards'
-import { MonthMeshitameCard } from '@/components/MonthMeshitameCard'
+import { TodayShareCard } from '@/components/TodayShareCard'
 import { Toast } from '@/components/Toast'
-import { CheatHintSheet } from '@/components/CheatHintSheet'
 import { QuickExerciseRow } from '@/components/QuickExerciseRow'
+import { QuickCheatRow } from '@/components/QuickCheatRow'
 import { FriendCard } from '@/components/FriendCard'
 import {
   INVITE_RETURN_QUERY,
@@ -89,7 +91,7 @@ const CHOICES: MealChoice[] = ['light', 'normal', 'hearty']
 
 type PickerState = { target: CheatPickerTarget; editing: MonthlyWantRow | null; canRemove: boolean }
 
-// 「追加チート」のチップ：品が1つなら「🍺×2」「🍰ケーキ」、2つ以上なら絵文字と名前
+// 「すきまチート」のチップ：品が1つなら「🍺×2」「🍰ケーキ」、2つ以上なら絵文字と名前
 function extraChipLabel(row: MonthlyWantRow): string {
   const items = row.items ?? []
   if (items.length === 1) return `${getCheatRowEmoji(row)}${items[0].qty > 1 ? `×${items[0].qty}` : items[0].name}`
@@ -107,22 +109,23 @@ export default function Home() {
   const [exerciseLogs, setExerciseLogs] = useState<ExerciseLogRow[]>([])
   const [weightLogs, setWeightLogs] = useState<WeightLog[]>([])
   const [picker, setPicker] = useState<PickerState | null>(null)
-  // うごための画面（initial：カードの［記録する］から開くときの種類・時間）
   const [exerciseSheet, setExerciseSheet] = useState<{ initial?: { type: ExerciseType; minutes: number } } | null>(null)
   const [showTargets, setShowTargets] = useState(false)
-  const [hints, setHints] = useState<CheatHints | null>(null)
   // 登録の確認メールを別のブラウザで開いて、誘いのトークンが見つからなかったとき（18章）
   const [lostInvite, setLostInvite] = useState(false)
   const [savingExercise, setSavingExercise] = useState(false)
+  const [savingCheat, setSavingCheat] = useState(false)
   const [savingSlot, setSavingSlot] = useState<MealSlot | null>(null)
   // チートが入っている食事で🐷・🍚を押したときの確認（16章 3-1）
   const [confirmSwitch, setConfirmSwitch] = useState<{ slot: MealSlot; choice: MealChoice; name: string } | null>(null)
+  // next：このトーストが消えたら続けて出す一言（すきまチートの「◯を足しました」のあとの今日の分）
   const [toast, setToast] = useState<{
     message: string
     durationMs?: number
     action?: { label: string; onClick: () => void }
+    next?: string
   } | null>(null)
-  const clearToast = useCallback(() => setToast(null), [])
+  const clearToast = useCallback(() => setToast((t) => (t?.next ? { message: t.next } : null)), [])
 
   const today = formatDateJST(new Date())
   const year = Number(today.slice(0, 4))
@@ -132,9 +135,7 @@ export default function Home() {
   const loadFrom = getCheatLoadFrom(year, month)
   // 体重は、表示できる一番前の日の前日までの7日平均（15.3）と、今日・7日前・14日前の前週比（15.3）まで出せるように読む
   const weightFrom = addDaysToDateStr(today, -(WEIGHT_AVG_DAYS * WEIGHT_RISING_WEEKS + WEIGHT_AVG_DAYS - 1))
-  // カードの「月初めから◯kg減」（13.4）のため、月の初日からも読む
-  const monthStart = `${today.slice(0, 7)}-01`
-  const weightLoadFrom = [weightFrom, recordRange.min, monthStart].reduce((a, b) => (a < b ? a : b))
+  const weightLoadFrom = weightFrom < recordRange.min ? weightFrom : recordRange.min
 
   // 表示中の日（7日前〜今日）。記録はこの日付で保存する
   const [viewDate, setViewDate] = useState(today)
@@ -217,7 +218,7 @@ export default function Home() {
     [dailyIntakeKcal]
   )
 
-  // ◯月のチート（16章。常に今月）
+  // ◯月のチート（16章。常に今月）：体重のトーストの「順調」に使う
   const statusFor = useCallback(
     (w: MonthlyWantRow[], meals: MealLogRow[], exercises: ExerciseLogRow[]): MonthCheatStatus =>
       calcMonthCheatStatus({ year, month, today, wants: w, mealLogs: meals, exerciseLogs: exercises, slotTargets }),
@@ -225,15 +226,23 @@ export default function Home() {
   )
   const status = useMemo(() => statusFor(wants, mealLogs, exerciseLogs), [statusFor, wants, mealLogs, exerciseLogs])
 
-  // カードの換算の行の体重の部分（13.4。今日までの月初めからの変化）
-  const monthWeightDiffKg = useMemo(() => calcMonthWeightChange(weightLogs, today), [weightLogs, today])
+  // 今日の分（v2.8.2。表示している日）
+  const shareFor = useCallback(
+    (w: MonthlyWantRow[], meals: MealLogRow[], exercises: ExerciseLogRow[]) =>
+      calcTodayShare({ date: viewDate, wants: w, mealLogs: meals, exerciseLogs: exercises, slotTargets }),
+    [viewDate, slotTargets]
+  )
+  const share = useMemo(() => shareFor(wants, mealLogs, exerciseLogs), [shareFor, wants, mealLogs, exerciseLogs])
+
+  // すきまチートのワンタップの3つ（v2.8.2）
+  const quickCheats = useMemo(() => pickQuickCheatItems(wants, today), [wants, today])
 
   // うごための4つのボタン（18-追記 v2.8.1）：時間は設定画面の「うごための時間」。読み込み中・失敗したときは30分
   const { presets } = useExercisePresets(userId)
   const quickExercises = useMemo(() => buildQuickExercises(presets ?? normalizeExercisePresets(null)), [presets])
 
-  // 記録のあとのトースト（1つだけ）
-  // メシため・うごため（record）：describeRecordToast（16-追記 v2.6.3）。それ以外：新たになかったことになったチートがあれば「{チート名}、なかったことに。」
+  // 記録のあとのトースト（1つだけ。v2.8.2）
+  // メシため・うごため（record）：今日の分に合わせた一言（describeTodayShareToast）。チートを足したり直したりしたときは出さない
   function applyChange(
     next: { wants?: MonthlyWantRow[]; meals?: MealLogRow[]; exercises?: ExerciseLogRow[] },
     record?: RecordToastInput,
@@ -242,18 +251,14 @@ export default function Home() {
     const w = next.wants ?? wants
     const meals = next.meals ?? mealLogs
     const exercises = next.exercises ?? exerciseLogs
-    const after = statusFor(w, meals, exercises)
     setWants(w)
     setMealLogs(meals)
     setExerciseLogs(exercises)
     scheduleFriendSync(userId)
-    const durationMs = action ? UNDO_TOAST_MS : undefined
     if (record) {
-      setToast({ message: describeRecordToast(record, status, after), durationMs, action })
-      return
+      const durationMs = action ? UNDO_TOAST_MS : undefined
+      setToast({ message: describeTodayShareToast(shareFor(w, meals, exercises), record), durationMs, action })
     }
-    const cleared = detectNewlyCleared(status, after)
-    if (cleared) setToast({ message: `${getCheatName(cleared)}、なかったことに。`, durationMs, action })
   }
 
   const viewLogs = mealLogs.filter((l) => l.log_date === viewDate)
@@ -261,7 +266,7 @@ export default function Home() {
   const todayAverage = calcWeightAverage(weightLogs, today)
   const { milestones, dismiss: dismissMilestone } = useMilestones(goal, todayAverage)
 
-  // 表示中の日の、その食事のチート（品つき）と「追加チート」
+  // 表示中の日の、その食事のチート（品つき）と「すきまチート」
   const viewCheats = wants.filter((w) => w.scheduled_date === viewDate)
   const mealCheatRows = (slot: MealSlot) => viewCheats.filter((w) => getCheatPlace(w) === slot)
   const extraRows = viewCheats
@@ -425,6 +430,57 @@ export default function Home() {
     setPicker({ target: { kind: 'extra', date }, editing, canRemove: !!editing })
   }
 
+  // すきまチートのワンタップ（v2.8.2）：表示している日のすきまチートとして数量1で1件保存
+  // トースト「◯を足しました［取り消す］」（5秒）のあとに、今日の分のトースト
+  async function saveQuickCheat(item: Omit<CheatItemSelection, 'qty'>) {
+    if (!isRecordableDate(viewDate, today)) return
+    const uid = await currentUserId()
+    if (!uid) return
+    const items: CheatItemSelection[] = [{ ...item, qty: 1 }]
+    setSavingCheat(true)
+    const { data, error: insErr } = await supabase
+      .from('monthly_wants')
+      .insert({
+        user_id: uid,
+        kind: getCheatKind(items),
+        scheduled_date: viewDate,
+        times_per_week: null,
+        label: buildCheatLabel(items),
+        cheat_type: 'addon',
+        replace_slot: null,
+        items,
+        total_kcal: item.kcal,
+      })
+      .select()
+      .single()
+    setSavingCheat(false)
+    if (insErr) {
+      setError(insErr.message)
+      return
+    }
+    const row = data as MonthlyWantRow
+    const nextWants = [...wants, row]
+    applyChange({ wants: nextWants })
+    setToast({
+      message: `${item.name}を足しました`,
+      durationMs: UNDO_TOAST_MS,
+      action: { label: '取り消す', onClick: () => undoQuickCheat(row.id) },
+      next: describeTodayShareToast(shareFor(nextWants, mealLogs, exerciseLogs)),
+    })
+  }
+
+  async function undoQuickCheat(id: string) {
+    // 取り消したら、続けて出す今日の分のトーストも出さない
+    setToast(null)
+    const { error: upErr } = await supabase.from('monthly_wants').update({ is_active: false }).eq('id', id)
+    if (upErr) {
+      setError(upErr.message)
+      return
+    }
+    setWants((rows) => rows.filter((w) => w.id !== id))
+    scheduleFriendSync(userId)
+  }
+
   // 今日がむくみやすい日か（17章）。予定のチートは今日の分まで数える
   const todayWaterHeavy = useMemo(
     () => listWaterHeavyDays({ wants, mealLogs, until: today }).includes(today),
@@ -574,21 +630,15 @@ export default function Home() {
           </section>
         )}
 
-        {/* ◯月のチート（16章・16-追記 v2.6.2） */}
+        {/* 今日の分（v2.8.2）。月の詳しいことはチートのタブ */}
         <section className="mb-8">
-          <MonthMeshitameCard
-            month={month}
-            status={status}
-            monthWeightDiffKg={monthWeightDiffKg}
-            onOpenLog={() => router.push('/log')}
-            onOpenHints={setHints}
-          />
+          <TodayShareCard share={share} isToday={isToday} onOpenMonth={() => router.push('/wants')} />
           {/* 戻り予報（17章）：今日がむくみやすい日のときだけ。カードの枠の外 */}
           {isToday && todayWaterHeavy && (
             <p className="text-stone-400 text-xs mt-2 px-1">{describeWaterTodayLine(today)}</p>
           )}
         </section>
-        {/* 今日の記録：メシため（16章 3-1）とうごため（16-追記 v2.6.3・v2.6.4） */}
+        {/* 今日の記録：メシため（16章 3-1）・うごため（16-追記 v2.6.3・v2.6.4）・すきまチート（v2.8.2） */}
         <section className="mb-8">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-stone-300">{isToday ? '今日の記録' : 'この日の記録'}</h2>
@@ -635,35 +685,6 @@ export default function Home() {
                 </div>
               )
             })}
-
-            {/* 追加チート */}
-            <div className="bg-stone-900 rounded-2xl px-4 py-3 flex items-center gap-2">
-              <p className="text-sm font-medium shrink-0 mr-1">追加チート</p>
-              {extraRows.length === 0 ? (
-                <p className="text-stone-500 text-xs flex-1 min-w-0 truncate">おやつ・お酒・2軒目など</p>
-              ) : (
-                <div className="flex gap-1.5 flex-1 min-w-0 overflow-x-auto">
-                  {extraRows.map((row) => (
-                    <button
-                      key={row.id}
-                      type="button"
-                      onClick={() => openExtra(viewDate, row)}
-                      className="shrink-0 bg-amber-400/10 text-amber-400 ring-1 ring-amber-400/40 rounded-full px-2.5 py-1 text-xs"
-                    >
-                      {extraChipLabel(row)}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => openExtra(viewDate)}
-                aria-label="追加チートを足す"
-                className="shrink-0 w-8 h-8 rounded-full bg-stone-800 text-amber-400 text-lg leading-none"
-              >
-                ＋
-              </button>
-            </div>
           </div>
 
           <div className="mt-6">
@@ -674,6 +695,20 @@ export default function Home() {
               saving={savingExercise}
               onQuick={saveQuickExercise}
               onMore={() => setExerciseSheet({})}
+            />
+          </div>
+
+          {/* すきまチート（v2.8.2）：うごための下 */}
+          <div className="mt-6">
+            <QuickCheatRow
+              isToday={isToday}
+              rows={extraRows}
+              rowLabel={extraChipLabel}
+              items={quickCheats}
+              saving={savingCheat}
+              onQuick={saveQuickCheat}
+              onEdit={(row) => openExtra(viewDate, row)}
+              onMore={() => openExtra(viewDate)}
             />
           </div>
         </section>
@@ -752,18 +787,6 @@ export default function Home() {
       )}
 
       {showTargets && <MealExamplesSheet targets={slotTargets} onClose={() => setShowTargets(false)} />}
-
-      {hints && (
-        <CheatHintSheet
-          hints={hints}
-          onClose={() => setHints(null)}
-          onRecordWalk={(minutes) => {
-            // シートを閉じてから、うごための画面をウォーキング・その分数で開く（今日の記録として）
-            setViewDate(today)
-            setExerciseSheet({ initial: { type: 'walking', minutes } })
-          }}
-        />
-      )}
 
       {toast && <Toast message={toast.message} durationMs={toast.durationMs} action={toast.action} onDone={clearToast} />}
 

@@ -32,7 +32,7 @@ export function QuickExerciseRow({
         </h3>
         <p className="text-[11px] text-stone-600">{EXERCISE_SECTION_NOTE}</p>
       </div>
-      {/* 朝・昼・夜や追加チートの行と同じ枠（16-追記 v2.6.5） */}
+      {/* 朝・昼・夜の行と同じ枠（16-追記 v2.6.5）。すきまチート（QuickCheatRow）も同じ形 */}
       <div className="bg-stone-900 rounded-2xl px-4 py-3">
         {summary && (
           <p className="text-stone-400 text-xs mb-2">

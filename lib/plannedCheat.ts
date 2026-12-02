@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabase'
 import type { CheatItemSelection, CheatPlace, MealLogRow, MonthlyWantRow } from '@/types'
 import { buildCheatLabel, getCheatKind, getCheatPlace, sumCheatItemsKcal } from '@/lib/calories'
 
-// 食事の予定なら、その日・その食事の hearty を保存する（追加チートは何もしない）
+// 食事の予定なら、その日・その食事の hearty を保存する（すきまチートは何もしない）
 export async function savePlannedHearty(userId: string, row: MonthlyWantRow): Promise<MealLogRow | null> {
   const place = getCheatPlace(row)
   if (place === 'extra' || !row.scheduled_date) return null

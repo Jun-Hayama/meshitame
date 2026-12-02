@@ -120,9 +120,23 @@ export const WEIGHT_RISING_MIN_KG = 0.1
 // 持ち越し（v2.6.1）：持ち越しはその前の月の持ち越しで決まるので、この月数だけさかのぼって順に計算する
 // （いちばん古い月の持ち越しは0とする。記録はこの月数前の月の初日から読む）
 export const CARRYOVER_LOOKBACK_MONTHS = 3
-// チートを足す画面の「よく食べるもの」：直近この日数に記録した回数の多い順で、この数まで
-export const FREQUENT_ITEM_DAYS = 60
-export const FREQUENT_ITEM_MAX = 6
+// すきまチートのワンタップ（v2.8.2）：直近この日数にすきまチートで足した回数の多い品から、この数まで
+// 足りない分は QUICK_CHEAT_DEFAULTS（lib/cheatItems.ts の genre・name）で埋める
+export const QUICK_CHEAT_DAYS = 60
+export const QUICK_CHEAT_MAX = 3
+export const QUICK_CHEAT_DEFAULTS = [
+  { genre: 'alcohol', name: 'ハイボール1杯' },
+  { genre: 'alcohol', name: 'ビール350ml' },
+  { genre: 'sweets', name: 'せんべい3枚' },
+] as const
+// すきまチートの小見出し・説明
+export const QUICK_CHEAT_EMOJI = '🍺'
+export const QUICK_CHEAT_SECTION_NOTE = 'おやつ・お酒・2軒目など'
+// ワンタップのボタンの絵文字（ジャンルの絵文字より合うもの。genre:name）
+export const QUICK_CHEAT_ITEM_EMOJI: Record<string, string> = {
+  'alcohol:ハイボール1杯': '🥃',
+  'sweets:せんべい3枚': '🍘',
+}
 
 // ◯月のチートのカード（16-追記 v2.6.2）
 // 棒の足りない部分は、どんなに小さくても棒の幅のこの割合以上で描く

@@ -78,17 +78,17 @@ export interface MonthlyWantRow {
   total_kcal: number | null
 }
 
-// 内部の区別（16章）：replace = 食事のチート（朝・昼・夜）/ addon = 追加チート。画面ではどちらも「チート」
+// 内部の区別（16章）：replace = 食事のチート（朝・昼・夜）/ addon = すきまチート（v2.8.2。前の呼び名は追加チート）
 export type CheatType = 'replace' | 'addon'
 
-// チートを足した場所：朝・昼・夜（食事のチート）か、追加チート
+// チートを足した場所：朝・昼・夜（食事のチート）か、すきまチート
 export type CheatPlace = 'morning' | 'lunch' | 'dinner' | 'extra'
 
 export const CHEAT_PLACE_LABELS: Record<CheatPlace, string> = {
   morning: '朝',
   lunch: '昼',
   dinner: '夜',
-  extra: '追加チート',
+  extra: 'すきまチート',
 }
 
 // チート1回分の中身（登録時の kcal をそのまま保存する）
@@ -265,7 +265,7 @@ export interface MonthCheat {
   key: string // 前後の比較用（行の id など）
   date: string // YYYY-MM-DD（持ち越しは月の初日）
   place: CheatPlace
-  costKcal: number // 食事のチート：合計 − その食事の目安（下限0）/ 追加チート：合計 / 品なしの🔥チート：300
+  costKcal: number // 食事のチート：合計 − その食事の目安（下限0）/ すきまチート：合計 / 品なしの🔥チート：300
   row: MonthlyWantRow | null
 }
 
@@ -292,7 +292,7 @@ export interface PlannedCheat {
 export type CheatCardStage = 'pending' | 'spare' | 'empty'
 
 export interface MonthCheatStatus {
-  entries: CheatLedgerEntry[] // なかったことにする順番（持ち越し → 日付 → 朝・昼・夜・追加チート）
+  entries: CheatLedgerEntry[] // なかったことにする順番（持ち越し → 日付 → 朝・昼・夜・すきまチート）
   earned: EarnedBreakdown // 貯めた分の内訳
   carryoverKcal: number // 前月から持ち越した分（ログの「先月の分」。月末まで出す）
   eatenKcal: number // 食べた分（持ち越しを含む・今日まで）
@@ -304,6 +304,25 @@ export interface MonthCheatStatus {
   stage: CheatCardStage
   onTrack: boolean // 順調：食べた分 ≧ 1 かつ まだの分 0
   planned: PlannedCheat[]
+}
+
+// ===== v2.8.2 今日の分 =====
+
+// 今日の分（calcTodayShare）。kcal はすべて0以上
+export interface TodayShare {
+  target: number // 表示する今日の分
+  saved: number // その日に貯めた分
+  remaining: number // あと◯kcal
+  extra: number // 多めに貯めた分
+  breakdown: {
+    plannedShare: number // 予定のチートの分（先月からの持ち越しも含む）
+    sameDay: number // その日に足したチート
+    carryOver: number // 前の日までの残り
+    priorExtra: number // これまでに多めに貯めた分のうち、今日の分から引いた量
+  }
+  nextCarry: number // 次の日に乗る残り（今日の分 − 貯めた分。マイナスは多めに貯めた分）
+  monthAllDone: boolean // その日までにわかっている今月のチートの分が、ぜんぶ貯まった
+  hasCheats: boolean // その日までにわかっている今月のチートが1件以上ある
 }
 
 // ===== v2.6.2 ◯月のチートのカード（16-追記 v2.6.2） =====
@@ -369,7 +388,7 @@ export type LogEntry =
 
 export interface LogDay {
   date: string // YYYY-MM-DD
-  entries: LogEntry[] // 朝・昼・夜・追加チート → うごため（記録した順）
+  entries: LogEntry[] // 朝・昼・夜・すきまチート → うごため（記録した順）
 }
 
 // ===== v2.4 体重チャート：チートの累計（棒）＋体重（線）（14.4） =====
