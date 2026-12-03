@@ -976,7 +976,8 @@ function isPlannedCheat(cheat: MonthCheat): boolean {
 // 今日の分（v2.8.2）：月の1日から date まで1日ずつ
 // 今日の分(d) = 予定の1日分(d) ＋ 当日のチート(d) ＋ 前の日からの残り(d)、前の日からの残り(d+1) = 今日の分(d) − 貯めた分(d)
 // 予定の1日分：予定のチート1件ごとに、登録日（月初より前なら月初）から月末までの日数で割って毎日に配る。先月からの持ち越しは月初から
-// 残りはマイナス（多めに貯めた分）にもなり、次の日の今日の分から引く。月末に残ったマイナスは翌月へ持ち越さない
+// 残りはマイナス（多めに貯めた分）にもなり、次の日に持ち越す。月末に残ったマイナスは翌月へ持ち越さない
+// 表示（v2.8.3）：target は多めを引かない今日の分。多めは今日の分を上限に当て（breakdown.priorExtra）、remaining・extra は priorExtra ＋ saved で出す
 export function calcTodayShare(input: {
   date: string // 表示している日（YYYY-MM-DD）
   wants: MonthlyWantRow[]
@@ -1024,18 +1025,20 @@ export function calcTodayShare(input: {
     savedTotal += saved
     const raw = plannedShare + sameDay + rest
     if (day >= date) {
-      const target = Math.max(0, raw)
+      // 表示する今日の分は、前に多めに貯めた分を引かずに出す（v2.8.3）。多めの分は貯めた側に、今日の分を上限に当てる
+      const target = plannedShare + sameDay + Math.max(0, rest)
+      const priorExtra = Math.min(Math.max(0, -rest), target)
       const hasCheats = cheatCount > 0
       return {
         target,
         saved,
-        remaining: Math.max(0, target - saved),
-        extra: Math.max(0, saved - target),
+        remaining: Math.max(0, target - priorExtra - saved),
+        extra: Math.max(0, priorExtra + saved - target),
         breakdown: {
           plannedShare,
           sameDay,
           carryOver: Math.max(0, rest),
-          priorExtra: Math.min(Math.max(0, -rest), plannedShare + sameDay),
+          priorExtra,
         },
         nextCarry: raw - saved,
         monthAllDone: hasCheats && knownCheatKcal <= savedTotal,
@@ -1053,16 +1056,40 @@ function describeRecordHead(record: RecordToastInput): string {
     : `${EXERCISE_EMOJI} ${EXERCISE_LABEL} ${describeExerciseAmount(record.log)}`
 }
 
-// 今日の分のトースト（v2.8.2）。record があれば頭に「🐷 メシため。」をつける
-// 月の分がぜんぶ → 「今月のチート分、貯熱完了！」／届いていない → 「今日の分まで、あと60kcal」
-// 多め → 「＋90kcal 多めに貯めました」／ちょうど → 「今日の分、貯まりました」／チートなし → 「今日は ＋150kcal 貯めました」
+// 今日の分の見え方（v2.8.3）。カードとトーストで同じ優先順
+// monthDone 今月のチート分がぜんぶ貯まった／none 今日の分が0／short 届いていない／extra 今日も貯めて多めになった
+// prior 前の多めだけで届いていて、今日はまだ貯めていない／exact ちょうど
+export type TodayShareState = 'monthDone' | 'none' | 'short' | 'extra' | 'prior' | 'exact'
+
+export function getTodayShareState(share: TodayShare): TodayShareState {
+  if (share.monthAllDone) return 'monthDone'
+  if (!share.hasCheats || share.target === 0) return 'none'
+  if (share.remaining > 0) return 'short'
+  if (share.extra > 0 && share.saved > 0) return 'extra'
+  if (share.saved === 0 && share.breakdown.priorExtra > 0) return 'prior'
+  return 'exact'
+}
+
+// 今日の分のトースト（v2.8.2・v2.8.3）。record があれば頭に「🐷 メシため。」をつける
+// 月の分がぜんぶ → 「今月のチート分、貯熱完了！」／今日の分が0 → 「今日は ＋150kcal 貯めました」（0なら「今日の分はありません」）
+// 届いていない → 「今日の分まで、あと60kcal」／多め → 「＋90kcal 多めに貯めました」
+// 前の多めだけで届いた → 「前に多めに貯めた分で、今日の分は足りています」／ちょうど → 「今日の分、貯まりました」
 export function describeTodayShareToast(share: TodayShare, record?: RecordToastInput): string {
   const head = record ? `${describeRecordHead(record)}。` : ''
-  if (share.monthAllDone) return `${head}今月のチート分、貯熱完了！`
-  if (!share.hasCheats) return share.saved > 0 ? `${head}今日は ＋${formatKcal(share.saved)}kcal 貯めました` : `${head}今日の分はありません`
-  if (share.remaining > 0) return `${head}今日の分まで、あと${formatKcal(share.remaining)}kcal`
-  if (share.extra > 0) return `${head}＋${formatKcal(share.extra)}kcal 多めに貯めました`
-  return `${head}今日の分、貯まりました`
+  switch (getTodayShareState(share)) {
+    case 'monthDone':
+      return `${head}今月のチート分、貯熱完了！`
+    case 'none':
+      return share.saved > 0 ? `${head}今日は ＋${formatKcal(share.saved)}kcal 貯めました` : `${head}今日の分はありません`
+    case 'short':
+      return `${head}今日の分まで、あと${formatKcal(share.remaining)}kcal`
+    case 'extra':
+      return `${head}＋${formatKcal(share.extra)}kcal 多めに貯めました`
+    case 'prior':
+      return `${head}前に多めに貯めた分で、今日の分は足りています`
+    case 'exact':
+      return `${head}今日の分、貯まりました`
+  }
 }
 
 // --- 16. 名前・絵文字・文言 ---

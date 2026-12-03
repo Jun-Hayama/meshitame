@@ -310,15 +310,15 @@ export interface MonthCheatStatus {
 
 // 今日の分（calcTodayShare）。kcal はすべて0以上
 export interface TodayShare {
-  target: number // 表示する今日の分
+  target: number // 表示する今日の分（前に多めに貯めた分は引かない。v2.8.3）
   saved: number // その日に貯めた分
-  remaining: number // あと◯kcal
-  extra: number // 多めに貯めた分
+  remaining: number // あと◯kcal（今日の分 − 前の多めを当てた量 − 貯めた分）
+  extra: number // 多めに貯めた分（前の多めを当てた量 ＋ 貯めた分 − 今日の分）
   breakdown: {
     plannedShare: number // 予定のチートの分（先月からの持ち越しも含む）
     sameDay: number // その日に足したチート
     carryOver: number // 前の日までの残り
-    priorExtra: number // これまでに多めに貯めた分のうち、今日の分から引いた量
+    priorExtra: number // これまでに多めに貯めた分のうち、今日の分に当てた量（今日の分が上限）
   }
   nextCarry: number // 次の日に乗る残り（今日の分 − 貯めた分。マイナスは多めに貯めた分）
   monthAllDone: boolean // その日までにわかっている今月のチートの分が、ぜんぶ貯まった

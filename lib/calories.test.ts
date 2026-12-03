@@ -98,6 +98,7 @@ import {
   buildQuickExercises,
   listExercisePresetOptions,
   calcTodayShare,
+  getTodayShareState,
   splitPlannedShare,
   describeTodayShareToast,
   pickQuickCheatItems,
@@ -2540,27 +2541,55 @@ describe('今日の分（v2.8.2）', () => {
       expect(d3.target).toBe(96 + 147)
     })
 
-    it('3日に300貯めた → 4日の今日の分は 97 − 57 ＝ 40', () => {
+    it('前の多めが今日の分の一部だけ：3日に300貯めた → 4日は「57 / 97kcal あと40kcal」', () => {
       const mealLogs = [light(dec(2)), light(dec(3), 'lunch'), light(dec(3), 'dinner')]
       const d3 = share(dec(3), { wants, exerciseLogs, mealLogs })
       expect(d3.extra).toBe(57)
       expect(d3.nextCarry).toBe(-57)
       const d4 = share(dec(4), { wants, exerciseLogs, mealLogs })
-      expect(d4.breakdown.plannedShare).toBe(97)
-      expect(d4.breakdown.priorExtra).toBe(57)
-      expect(d4.breakdown.carryOver).toBe(0)
-      expect(d4.target).toBe(40)
+      expect(d4.breakdown).toEqual({ plannedShare: 97, sameDay: 0, carryOver: 0, priorExtra: 57 })
+      expect(d4.target).toBe(97) // 前の多めは引かない（v2.8.3）
+      expect(d4.saved).toBe(0)
+      expect(d4.remaining).toBe(40)
+      expect(d4.extra).toBe(0)
+      expect(d4.nextCarry).toBe(40)
+      expect(getTodayShareState(d4)).toBe('short')
+      expect(describeTodayShareToast(d4)).toBe('今日の分まで、あと40kcal')
+      // 4日に🐷を記録 → 57 ＋ 150 − 97 ＝ 110 多め
+      const d4b = share(dec(4), { wants, exerciseLogs, mealLogs: [...mealLogs, light(dec(4))] })
+      expect(d4b.remaining).toBe(0)
+      expect(d4b.extra).toBe(110)
+      expect(d4b.nextCarry).toBe(-110)
+      expect(describeTodayShareToast(d4b, { kind: 'meshitame' })).toBe('🐷 メシため。＋110kcal 多めに貯めました')
     })
 
-    it('多めが今日の分を超える → 今日の分0、今日貯めた分はすべて多め', () => {
-      const mealLogs = [light(dec(2)), light(dec(3), 'morning'), light(dec(3), 'lunch'), light(dec(3), 'dinner'), light(dec(4))]
-      const big = [...exerciseLogs, ex(dec(3), 150)] // 3日は600
-      const d4 = share(dec(4), { wants, exerciseLogs: big, mealLogs })
-      expect(d4.target).toBe(0)
-      expect(d4.breakdown.priorExtra).toBe(97) // 今日の分から引いた量まで
-      expect(d4.saved).toBe(150)
-      expect(d4.extra).toBe(150)
-      expect(d4.remaining).toBe(0)
+    describe('前の多めが今日の分より多い日（3日に600貯めた → 4日）', () => {
+      const mealLogs = [light(dec(2)), light(dec(3), 'morning'), light(dec(3), 'lunch'), light(dec(3), 'dinner')]
+      const big = [...exerciseLogs, ex(dec(3), 150)] // 3日は600、多めは 600 − 96 − 147 ＝ 357
+
+      it('今日はまだ貯めていない → 「97 / 97kcal 前に多めに貯めた分で、今日の分は足りています」', () => {
+        const d4 = share(dec(4), { wants, exerciseLogs: big, mealLogs })
+        expect(d4.target).toBe(97) // 0 / 0kcal にならない
+        expect(d4.breakdown.priorExtra).toBe(97) // 今日の分を上限に当てる
+        expect(d4.saved).toBe(0)
+        expect(d4.remaining).toBe(0)
+        expect(d4.extra).toBe(0)
+        expect(d4.nextCarry).toBe(-260) // 翌日への残りは変わらない
+        expect(getTodayShareState(d4)).toBe('prior')
+        expect(describeTodayShareToast(d4)).toBe('前に多めに貯めた分で、今日の分は足りています')
+      })
+
+      it('今日も貯めた → 今日貯めた分がすべて多め', () => {
+        const d4 = share(dec(4), { wants, exerciseLogs: big, mealLogs: [...mealLogs, light(dec(4))] })
+        expect(d4.target).toBe(97)
+        expect(d4.breakdown.priorExtra).toBe(97)
+        expect(d4.saved).toBe(150)
+        expect(d4.extra).toBe(150)
+        expect(d4.remaining).toBe(0)
+        expect(d4.nextCarry).toBe(-410)
+        expect(getTodayShareState(d4)).toBe('extra')
+        expect(describeTodayShareToast(d4, { kind: 'meshitame' })).toBe('🐷 メシため。＋150kcal 多めに貯めました')
+      })
     })
   })
 
@@ -2642,6 +2671,31 @@ describe('今日の分（v2.8.2）', () => {
     expect(last.nextCarry).toBe(status.pendingKcal)
   })
 
+  describe('今日の分が0の日（予定も当日もない）', () => {
+    // 11月に登録した28日の予定10kcal。31日で割ると15日の分は0。14日までの分（5kcal）は1日に貯めてある
+    const wants = [want(dec(28), 10, '2026-11-20')]
+    const exerciseLogs = [ex(dec(1), 5)]
+
+    it('チートはあるが今日の分が0 → 「今日の分はありません」（✓・緑の棒なし）', () => {
+      const s = share(dec(15), { wants, exerciseLogs })
+      expect(s.hasCheats).toBe(true)
+      expect(s.monthAllDone).toBe(false)
+      expect(s.breakdown.plannedShare).toBe(0)
+      expect(s.target).toBe(0)
+      expect(s.remaining).toBe(0)
+      expect(getTodayShareState(s)).toBe('none')
+      expect(describeTodayShareToast(s)).toBe('今日の分はありません')
+    })
+
+    it('チートがない日に貯めた → 「今日は ＋150kcal 貯めました」', () => {
+      const s = share(dec(15), { mealLogs: [light(dec(15))] })
+      expect(s.target).toBe(0)
+      expect(s.extra).toBe(150)
+      expect(getTodayShareState(s)).toBe('none')
+      expect(describeTodayShareToast(s, { kind: 'meshitame' })).toBe('🐷 メシため。今日は ＋150kcal 貯めました')
+    })
+  })
+
   describe('トースト', () => {
     const base = {
       target: 180,
@@ -2659,6 +2713,17 @@ describe('今日の分（v2.8.2）', () => {
       expect(describeTodayShareToast({ ...base, saved: 270, remaining: 0, extra: 90 })).toBe('＋90kcal 多めに貯めました')
       const walk = { kind: 'exercise', log: { exercise_type: 'walking', minutes: 30, steps: null, points: 150 } } as const
       expect(describeTodayShareToast(base, walk)).toBe('🏃 うごため 30分。今日の分まで、あと60kcal')
+    })
+
+    it('優先順：貯熱完了 → 今日の分0 → あと → 多め → 前の多めだけ → ちょうど', () => {
+      expect(describeTodayShareToast({ ...base, saved: 270, remaining: 0, extra: 90, monthAllDone: true })).toBe('今月のチート分、貯熱完了！')
+      const zero = { ...base, target: 0, remaining: 0, breakdown: { ...base.breakdown, plannedShare: 0 } }
+      expect(describeTodayShareToast({ ...zero, extra: 120 })).toBe('今日は ＋120kcal 貯めました')
+      const prior = { ...base, saved: 0, remaining: 0, breakdown: { ...base.breakdown, priorExtra: 180 } }
+      expect(describeTodayShareToast(prior)).toBe('前に多めに貯めた分で、今日の分は足りています')
+      // 前の多め ＋ 今日貯めた分でちょうど
+      const mixed = { ...base, saved: 80, remaining: 0, breakdown: { ...base.breakdown, priorExtra: 100 } }
+      expect(describeTodayShareToast(mixed)).toBe('今日の分、貯まりました')
     })
   })
 })
