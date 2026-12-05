@@ -196,3 +196,10 @@ export const CHEAT_COUNT_MAX_KINDS = 3 // チートの数の集計は多い順�
 export const HIDDEN_CHEAT_EMOJI = '🍽' // チートの中身を見せないときの絵文字
 export const FRIEND_SYNC_STALE_MS = 60 * 60 * 1000 // 今日の画面を開いたとき、前回から1時間以上たっていれば書き出す
 export const FRIEND_SYNC_DEBOUNCE_MS = 3000 // 記録が続いたときは最後の1回だけ書き出す
+
+// v2.8.4：予定のチート1件の1日分は、多くても kcal ÷ 7（登録日から月末までが7日未満のとき。配りきれない分は月末のまだの分）
+export const PLANNED_SHARE_MIN_DAYS = 7
+// 今日の画面のカードの下の「◯の分は、月末まで1日◯kcalずつ貯めます」で、名前を切る長さ
+export const PLANNED_LINE_NAME_MAX = 14
+// チートを足す画面：合計がこれを超えたら、保存ボタンの上に品名と合計を大きめに出す
+export const BIG_CHEAT_KCAL = 1500

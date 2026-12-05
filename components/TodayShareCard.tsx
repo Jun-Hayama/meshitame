@@ -1,6 +1,6 @@
 'use client'
 
-// 今日の画面の「今日の分」カード（docs/v2-spec.md v2.8.2・v2.8.3）。計算は lib/calories.ts の calcTodayShare で済ませて出すだけ
+// 今日の画面の「今日の分」カード（docs/v2-spec.md v2.8.2〜v2.8.4）。計算は lib/calories.ts の calcTodayShare で済ませて出すだけ
 // 色：黄色（amber-400）＝これから貯める、緑（emerald）＝貯まった。赤やマイナスの数字は使わない
 // カードを押すと内訳のシート。右上の「今月のチート ›」はチートのタブ（/wants）へ
 
@@ -22,7 +22,7 @@ export function TodayShareCard({
 }) {
   const [open, setOpen] = useState(false)
   const state = getTodayShareState(share)
-  const reached = state === 'extra' || state === 'prior' || state === 'exact'
+  const reached = state === 'extra' || state === 'exact'
   const dayWord = isToday ? '今日' : 'この日'
 
   return (
@@ -73,10 +73,10 @@ export function TodayShareCard({
   )
 }
 
-// 貯めた分 = 前に多めに貯めた分（今日の分に当てた量）＋ その日に貯めた分（v2.8.3）
+// 貯めた分 = その日に貯めた分（前の日に多めに貯めた分は持ち越さない。v2.8.4）
 function ShareBody({ share, state, dayWord }: { share: TodayShare; state: TodayShareState; dayWord: string }) {
   const { target, remaining, extra } = share
-  const filled = share.breakdown.priorExtra + share.saved
+  const filled = share.saved
   const short = state === 'short'
   const numColor = short ? 'text-amber-400' : 'text-emerald-400'
 
@@ -110,29 +110,24 @@ function ShareBody({ share, state, dayWord }: { share: TodayShare; state: TodayS
           ? `あと${num(remaining)}kcal`
           : state === 'extra'
             ? `＋${num(extra)}kcal 多めに貯めました`
-            : state === 'prior'
-              ? `前に多めに貯めた分で、${dayWord}の分は足りています`
-              : `${dayWord}の分、貯まりました`}
+            : `${dayWord}の分、貯まりました`}
       </p>
     </div>
   )
 }
 
-type SheetRow = { label: string; kcal: number; note?: string }
+type SheetRow = { label: string; kcal: number }
 
 // 内訳のシート。上に今日の分の内訳、下に貯めた分の内訳。0の行は出さない
 function ShareSheet({ share, dayWord, onClose }: { share: TodayShare; dayWord: string; onClose: () => void }) {
   const isToday = dayWord === '今日'
-  const { plannedShare, sameDay, carryOver, priorExtra } = share.breakdown
+  const { plannedShare, sameDay, carryOver } = share.breakdown
   const shareRows: SheetRow[] = [
     { label: '予定のチートの分', kcal: plannedShare },
     { label: isToday ? '今日足したチート' : 'この日に足したチート', kcal: sameDay },
     { label: isToday ? '昨日までの残り' : '前の日までの残り', kcal: carryOver },
   ].filter((r) => r.kcal > 0)
-  const savedRows: SheetRow[] = [
-    { label: 'これまでに多めに貯めた分', kcal: priorExtra, note: `${dayWord}の分に当てています` },
-    { label: isToday ? '今日貯めた分' : 'この日に貯めた分', kcal: share.saved },
-  ].filter((r) => r.kcal > 0)
+  const savedRows: SheetRow[] = [{ label: isToday ? '今日貯めた分' : 'この日に貯めた分', kcal: share.saved }].filter((r) => r.kcal > 0)
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60" onClick={onClose}>
@@ -149,7 +144,7 @@ function ShareSheet({ share, dayWord, onClose }: { share: TodayShare; dayWord: s
         {savedRows.length > 0 && (
           <div className="mt-4 pt-3 border-t border-stone-800">
             <p className="text-stone-400 text-xs mb-2">
-              貯めた分 <span className="text-emerald-400 tabular-nums">{num(priorExtra + share.saved)}kcal</span>
+              貯めた分 <span className="text-emerald-400 tabular-nums">{num(share.saved)}kcal</span>
             </p>
             <SheetRows rows={savedRows} />
           </div>
@@ -165,10 +160,7 @@ function SheetRows({ rows }: { rows: SheetRow[] }) {
       {rows.map((r) => (
         <li key={r.label} className="flex items-baseline justify-between gap-3 text-sm">
           <span className="text-stone-300">{r.label}</span>
-          <span className="text-right shrink-0">
-            <span className="text-stone-100 tabular-nums">{num(r.kcal)}kcal</span>
-            {r.note && <span className="block text-stone-500 text-[11px]">{r.note}</span>}
-          </span>
+          <span className="text-stone-100 tabular-nums shrink-0">{num(r.kcal)}kcal</span>
         </li>
       ))}
     </ul>

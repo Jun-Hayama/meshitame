@@ -101,6 +101,7 @@ import {
   getTodayShareState,
   splitPlannedShare,
   describeTodayShareToast,
+  describePlannedShareLine,
   pickQuickCheatItems,
   isWaterHeavyRow,
   listWaterHeavyDays,
@@ -128,6 +129,12 @@ import {
   describePromiseLine,
   describeCourseLine,
   describeWaterBadge,
+  describeCheatCost,
+  parseViewDateParam,
+  formatMonthDayWeekdayJa,
+  buildDayDetail,
+  formatExerciseChip,
+  describeExerciseLine,
 } from '@/lib/calories'
 import type { ExerciseLogRow, MealLogRow, MonthlyWantRow, WantEntry } from '@/types'
 import { CHEAT_ITEMS } from '@/lib/cheatItems'
@@ -2533,63 +2540,154 @@ describe('今日の分（v2.8.2）', () => {
     it('2日にすきまチート200kcal・貯めた150 → 2日の今日の分297、3日に147が乗る', () => {
       const d2 = share(dec(2), { wants, exerciseLogs, mealLogs: [light(dec(2))] })
       expect(d2.target).toBe(297)
-      expect(d2.breakdown).toEqual({ plannedShare: 97, sameDay: 200, carryOver: 0, priorExtra: 0 })
+      expect(d2.breakdown).toEqual({ plannedShare: 97, sameDay: 200, carryOver: 0 })
       expect(d2.saved).toBe(150)
       expect(d2.remaining).toBe(147)
+      expect(d2.nextCarry).toBe(147)
       const d3 = share(dec(3), { wants, exerciseLogs, mealLogs: [light(dec(2))] })
       expect(d3.breakdown.carryOver).toBe(147)
       expect(d3.target).toBe(96 + 147)
     })
 
-    it('前の多めが今日の分の一部だけ：3日に300貯めた → 4日は「57 / 97kcal あと40kcal」', () => {
-      const mealLogs = [light(dec(2)), light(dec(3), 'lunch'), light(dec(3), 'dinner')]
-      const d3 = share(dec(3), { wants, exerciseLogs, mealLogs })
-      expect(d3.extra).toBe(57)
-      expect(d3.nextCarry).toBe(-57)
-      const d4 = share(dec(4), { wants, exerciseLogs, mealLogs })
-      expect(d4.breakdown).toEqual({ plannedShare: 97, sameDay: 0, carryOver: 0, priorExtra: 57 })
-      expect(d4.target).toBe(97) // 前の多めは引かない（v2.8.3）
-      expect(d4.saved).toBe(0)
-      expect(d4.remaining).toBe(40)
-      expect(d4.extra).toBe(0)
-      expect(d4.nextCarry).toBe(40)
-      expect(getTodayShareState(d4)).toBe('short')
-      expect(describeTodayShareToast(d4)).toBe('今日の分まで、あと40kcal')
-      // 4日に🐷を記録 → 57 ＋ 150 − 97 ＝ 110 多め
-      const d4b = share(dec(4), { wants, exerciseLogs, mealLogs: [...mealLogs, light(dec(4))] })
-      expect(d4b.remaining).toBe(0)
-      expect(d4b.extra).toBe(110)
-      expect(d4b.nextCarry).toBe(-110)
-      expect(describeTodayShareToast(d4b, { kind: 'meshitame' })).toBe('🐷 メシため。＋110kcal 多めに貯めました')
+    describe('多めに貯めた分は次の日に持ち越さない（v2.8.4）', () => {
+      // 3日：今日の分97（予定の1日分だけ）に300貯めた
+      const plan = [plan3000]
+      const mealLogs = [light(dec(3), 'lunch'), light(dec(3), 'dinner')]
+      const exs = [ex(dec(1), 97), ex(dec(2), 97)]
+
+      it('3日に今日の分97・貯めた分300 → 3日は「＋203kcal 多め」、4日の今日の分は97のまま', () => {
+        const d3 = share(dec(3), { wants: plan, exerciseLogs: exs, mealLogs })
+        expect(d3.target).toBe(96)
+        expect(d3.extra).toBe(204)
+        expect(d3.nextCarry).toBe(0)
+        expect(getTodayShareState(d3)).toBe('extra')
+        const d4 = share(dec(4), { wants: plan, exerciseLogs: exs, mealLogs })
+        expect(d4.breakdown).toEqual({ plannedShare: 97, sameDay: 0, carryOver: 0 })
+        expect(d4.target).toBe(97) // 前の日の多めは引かない
+        expect(d4.saved).toBe(0)
+        expect(d4.remaining).toBe(97)
+        expect(getTodayShareState(d4)).toBe('short')
+        expect(describeTodayShareToast(d4)).toBe('今日の分まで、あと97kcal')
+      })
+
+      it('指示書の例：今日の分97・貯めた分300 → ＋203kcal 多め。次の日は97のまま', () => {
+        // 1日に登録した、月末（31日）までの予定3,007kcal → 1日の分は97
+        const w = [want(dec(31), 3007, '2026-11-30')]
+        const d1 = share(dec(1), { wants: w, mealLogs: [light(dec(1), 'lunch'), light(dec(1), 'dinner')] })
+        expect(d1.target).toBe(97)
+        expect(d1.extra).toBe(203)
+        expect(describeTodayShareToast(d1)).toBe('＋203kcal 多めに貯めました')
+        const d2 = share(dec(2), { wants: w, mealLogs: [light(dec(1), 'lunch'), light(dec(1), 'dinner')] })
+        expect(d2.target).toBe(97)
+        // 2日にメシため1回 → ✓（多め）がつくのは、今日の分がそれ以下のときだけ
+        const d2b = share(dec(2), { wants: w, mealLogs: [light(dec(1), 'lunch'), light(dec(1), 'dinner'), light(dec(2))] })
+        expect(d2b.extra).toBe(53)
+      })
+
+      it('今日の分が大きい日は、前の日に多めに貯めていてもメシため1回では届かない', () => {
+        const w = [plan3000, want(dec(4), 400, dec(4))] // 4日にすきまチート400
+        const d4 = share(dec(4), { wants: w, exerciseLogs: exs, mealLogs: [...mealLogs, light(dec(4))] })
+        expect(d4.target).toBe(497)
+        expect(d4.remaining).toBe(347)
+        expect(getTodayShareState(d4)).toBe('short')
+      })
+
+      it('3日に今日の分297・貯めた分150 → 4日に147が乗る（足りない分は今までどおり）', () => {
+        const w = [plan3000, want(dec(3), 201, dec(3))]
+        const d3 = share(dec(3), { wants: w, exerciseLogs: exs, mealLogs: [light(dec(3))] })
+        expect(d3.target).toBe(297)
+        expect(d3.nextCarry).toBe(147)
+        const d4 = share(dec(4), { wants: w, exerciseLogs: exs, mealLogs: [light(dec(3))] })
+        expect(d4.breakdown.carryOver).toBe(147)
+        expect(d4.target).toBe(97 + 147)
+      })
+
+      it('多めに貯めた日が続いても、月の分がぜんぶ貯まれば monthAllDone になる', () => {
+        // 28日の予定600（11月に登録）。1〜4日に毎日150貯めると、4日で600に届く
+        const w = [want(dec(28), 600, '2026-11-20')]
+        const meals = [1, 2, 3, 4].map((d) => light(dec(d)))
+        const d3 = share(dec(3), { wants: w, mealLogs: meals })
+        expect(d3.extra).toBeGreaterThan(0)
+        expect(d3.monthAllDone).toBe(false)
+        const d4 = share(dec(4), { wants: w, mealLogs: meals })
+        expect(d4.monthAllDone).toBe(true)
+        expect(getTodayShareState(d4)).toBe('monthDone')
+        // 5日は何も貯めなくても、月の分はぜんぶ貯まったまま
+        expect(share(dec(5), { wants: w, mealLogs: meals }).monthAllDone).toBe(true)
+      })
+
+      it("'prior'（前に多めに貯めた分で足りている）の状態はない", () => {
+        const d4 = share(dec(4), { wants: plan, exerciseLogs: exs, mealLogs })
+        expect(getTodayShareState(d4)).not.toBe('prior')
+        expect(describeTodayShareToast(d4)).not.toContain('前に多めに貯めた分')
+        expect(Object.keys(d4.breakdown)).toEqual(['plannedShare', 'sameDay', 'carryOver'])
+      })
+    })
+  })
+
+  describe('月末まで7日を切った予定のチート（v2.8.4）', () => {
+    it('31日の月、28日に登録した700kcal → 28〜31日に100ずつ（合計400）、翌月の持ち越しに300', () => {
+      const wants = [want(dec(30), 700, dec(28))]
+      const shares = [28, 29, 30, 31].map((d) => share(dec(d), { wants }).breakdown.plannedShare)
+      expect(shares).toEqual([100, 100, 100, 100])
+      expect(share(dec(27), { wants }).breakdown.plannedShare).toBe(0)
+      // 何も貯めなければ、31日の今日の分は400（残りの300は配らない）
+      expect(share(dec(31), { wants }).target).toBe(400)
+      // 翌月（1月）に先月の分として700（配った400＋配りきれなかった300）が入る
+      const jan = calcTodayShare({ date: '2027-01-01', wants, mealLogs: [], exerciseLogs: [], slotTargets })
+      expect(jan.hasCheats).toBe(true)
+      const carry = calcMonthCheatStatus({ year: 2027, month: 1, today: '2027-01-01', wants, mealLogs: [], exerciseLogs: [], slotTargets })
+      expect(carry.carryoverKcal).toBe(700)
     })
 
-    describe('前の多めが今日の分より多い日（3日に600貯めた → 4日）', () => {
-      const mealLogs = [light(dec(2)), light(dec(3), 'morning'), light(dec(3), 'lunch'), light(dec(3), 'dinner')]
-      const big = [...exerciseLogs, ex(dec(3), 150)] // 3日は600、多めは 600 − 96 − 147 ＝ 357
+    it('28〜31日に100ずつ貯めた → 翌月の持ち越しは配りきれなかった300', () => {
+      const wants = [want(dec(30), 700, dec(28))]
+      const exerciseLogs = [28, 29, 30, 31].map((d) => ex(dec(d), 100))
+      const last = share(dec(31), { wants, exerciseLogs })
+      expect(last.nextCarry).toBe(0)
+      const jan = calcMonthCheatStatus({ year: 2027, month: 1, today: '2027-01-01', wants, mealLogs: [], exerciseLogs, slotTargets })
+      expect(jan.carryoverKcal).toBe(300)
+    })
 
-      it('今日はまだ貯めていない → 「97 / 97kcal 前に多めに貯めた分で、今日の分は足りています」', () => {
-        const d4 = share(dec(4), { wants, exerciseLogs: big, mealLogs })
-        expect(d4.target).toBe(97) // 0 / 0kcal にならない
-        expect(d4.breakdown.priorExtra).toBe(97) // 今日の分を上限に当てる
-        expect(d4.saved).toBe(0)
-        expect(d4.remaining).toBe(0)
-        expect(d4.extra).toBe(0)
-        expect(d4.nextCarry).toBe(-260) // 翌日への残りは変わらない
-        expect(getTodayShareState(d4)).toBe('prior')
-        expect(describeTodayShareToast(d4)).toBe('前に多めに貯めた分で、今日の分は足りています')
-      })
+    it('予定の日のカードの下の1行：月末までに配りきれないときは「来月まで」', () => {
+      const wants = [want(dec(30), 700, dec(28), { label: 'ワイン1本×4＋レモンサワー＋生ハム' })]
+      const d30 = share(dec(30), { wants })
+      expect(d30.plannedToday.map((p) => [p.share, p.spillsOver])).toEqual([[100, true]])
+      expect(describePlannedShareLine(d30.plannedToday)).toBe('ワイン1本×4＋レモンサワー…の分は、来月まで1日100kcalずつ貯めます')
+    })
 
-      it('今日も貯めた → 今日貯めた分がすべて多め', () => {
-        const d4 = share(dec(4), { wants, exerciseLogs: big, mealLogs: [...mealLogs, light(dec(4))] })
-        expect(d4.target).toBe(97)
-        expect(d4.breakdown.priorExtra).toBe(97)
-        expect(d4.saved).toBe(150)
-        expect(d4.extra).toBe(150)
-        expect(d4.remaining).toBe(0)
-        expect(d4.nextCarry).toBe(-410)
-        expect(getTodayShareState(d4)).toBe('extra')
-        expect(describeTodayShareToast(d4, { kind: 'meshitame' })).toBe('🐷 メシため。＋150kcal 多めに貯めました')
-      })
+    it('24日に登録した700kcal（月末まで8日）→ 今までどおり8日で割る', () => {
+      const wants = [want(dec(30), 700, dec(24))]
+      const shares = Array.from({ length: 8 }, (_, i) => share(dec(24 + i), { wants }).breakdown.plannedShare)
+      expect(shares.reduce((a, b) => a + b, 0)).toBe(700)
+      for (const v of shares) expect(Math.abs(v - 87.5)).toBeLessThanOrEqual(1)
+      expect(share(dec(31), { wants }).target).toBe(700)
+      expect(share(dec(30), { wants }).plannedToday[0].spillsOver).toBe(false)
+    })
+  })
+
+  describe('予定のチートの日の1行（v2.8.4）', () => {
+    it('1件：「ワイン1杯×4の分は、月末まで1日88kcalずつ貯めます」', () => {
+      const wants = [want(dec(5), 360, '2026-11-20', { label: 'ワイン1杯×4' })]
+      const d5 = share(dec(5), { wants })
+      expect(d5.plannedToday).toHaveLength(1)
+      expect(describePlannedShareLine(d5.plannedToday)).toBe(
+        `ワイン1杯×4の分は、月末まで1日${d5.plannedToday[0].share}kcalずつ貯めます`
+      )
+    })
+
+    it('2件以上：「今日のチート2件の分は、…」。1日分は合計', () => {
+      const wants = [want(dec(5), 3100, '2026-11-20'), want(dec(5), 620, '2026-11-20')]
+      const d5 = share(dec(5), { wants })
+      expect(describePlannedShareLine(d5.plannedToday)).toBe('今日のチート2件の分は、月末まで1日120kcalずつ貯めます')
+      expect(describePlannedShareLine(d5.plannedToday, false)).toBe('この日のチート2件の分は、月末まで1日120kcalずつ貯めます')
+    })
+
+    it('当日に入れたチート・予定の日でない日・先月の分は出さない', () => {
+      expect(share(dec(5), { wants: [want(dec(5), 500, dec(5))] }).plannedToday).toEqual([])
+      expect(share(dec(4), { wants: [want(dec(5), 500, '2026-11-20')] }).plannedToday).toEqual([])
+      expect(share(dec(1), { wants: [want('2026-11-10', 620, '2026-11-10')] }).plannedToday).toEqual([])
+      expect(describePlannedShareLine([])).toBeNull()
     })
   })
 
@@ -2611,7 +2709,7 @@ describe('今日の分（v2.8.2）', () => {
 
   it('当日の🔥チート（予定なし）は当日のチートになる', () => {
     const mealLogs = [{ log_date: dec(5), slot: 'lunch' as const, choice: 'hearty' as const }]
-    expect(share(dec(5), { mealLogs }).breakdown).toEqual({ plannedShare: 0, sameDay: 300, carryOver: 0, priorExtra: 0 })
+    expect(share(dec(5), { mealLogs }).breakdown).toEqual({ plannedShare: 0, sameDay: 300, carryOver: 0 })
     // 品つきの🔥チートを当日に足したとき（目安との差）
     const wants = [want(dec(5), 1000, dec(5), { cheat_type: 'replace', replace_slot: 'dinner' })]
     expect(share(dec(5), { wants }).breakdown.sameDay).toBe(200)
@@ -2651,30 +2749,35 @@ describe('今日の分（v2.8.2）', () => {
     expect(describeTodayShareToast(d2)).toBe('今月のチート分、貯熱完了！')
   })
 
-  it('整合性：月末の日の次に乗る残りは、◯月のチートの「まだの分」と同じ', () => {
+  it('整合性：月末の残り＋配りきれなかった分は、◯月のチートの「まだの分」と同じ', () => {
+    // 多めに貯めた日がない（多めは次の日に持ち越さないので、月の分とずれないように）記録で確かめる
     const wants = [
       plan3000,
       want(dec(2), 200, dec(2)),
       want(dec(8), 1300, dec(1), { cheat_type: 'replace', replace_slot: 'dinner' }),
       want(dec(12), 450, dec(15)),
       want('2026-11-10', 400, '2026-11-10'),
+      want(dec(30), 700, dec(28)), // 28日に登録。28〜31日に100ずつ、配りきれない300
     ]
     const mealLogs = [
-      ...Array.from({ length: 12 }, (_, i) => light(dec(i + 3))),
-      { log_date: dec(18), slot: 'lunch' as const, choice: 'hearty' as const },
+      ...Array.from({ length: 12 }, (_, i) => light(dec(i + 18))),
+      { log_date: dec(5), slot: 'lunch' as const, choice: 'hearty' as const },
       { log_date: dec(8), slot: 'dinner' as const, choice: 'hearty' as const },
     ]
-    const exerciseLogs = [ex(dec(4), 150), ex(dec(20), 350)]
+    const exerciseLogs = [ex(dec(4), 50)]
+    for (let d = 1; d <= 31; d++) {
+      expect(share(dec(d), { wants, mealLogs, exerciseLogs }).extra).toBe(0)
+    }
     const last = share(dec(31), { wants, mealLogs, exerciseLogs })
     const status = calcMonthCheatStatus({ year: 2026, month: 12, today: dec(31), wants, mealLogs, exerciseLogs, slotTargets })
     expect(last.nextCarry).toBeGreaterThan(0)
-    expect(last.nextCarry).toBe(status.pendingKcal)
+    expect(last.nextCarry + 300).toBe(status.pendingKcal)
   })
 
   describe('今日の分が0の日（予定も当日もない）', () => {
-    // 11月に登録した28日の予定10kcal。31日で割ると15日の分は0。14日までの分（5kcal）は1日に貯めてある
+    // 11月に登録した28日の予定10kcal。31日で割ると15日の分は0。14日までの分（5kcal）は14日に貯めてある
     const wants = [want(dec(28), 10, '2026-11-20')]
-    const exerciseLogs = [ex(dec(1), 5)]
+    const exerciseLogs = [ex(dec(14), 5)]
 
     it('チートはあるが今日の分が0 → 「今日の分はありません」（✓・緑の棒なし）', () => {
       const s = share(dec(15), { wants, exerciseLogs })
@@ -2702,10 +2805,11 @@ describe('今日の分（v2.8.2）', () => {
       saved: 120,
       remaining: 60,
       extra: 0,
-      breakdown: { plannedShare: 180, sameDay: 0, carryOver: 0, priorExtra: 0 },
+      breakdown: { plannedShare: 180, sameDay: 0, carryOver: 0 },
       nextCarry: 60,
       monthAllDone: false,
       hasCheats: true,
+      plannedToday: [],
     }
     it('届いていない・ちょうど・多め', () => {
       expect(describeTodayShareToast(base, { kind: 'meshitame' })).toBe('🐷 メシため。今日の分まで、あと60kcal')
@@ -2715,15 +2819,11 @@ describe('今日の分（v2.8.2）', () => {
       expect(describeTodayShareToast(base, walk)).toBe('🏃 うごため 30分。今日の分まで、あと60kcal')
     })
 
-    it('優先順：貯熱完了 → 今日の分0 → あと → 多め → 前の多めだけ → ちょうど', () => {
+    it('優先順：貯熱完了 → 今日の分0 → あと → 多め → ちょうど', () => {
       expect(describeTodayShareToast({ ...base, saved: 270, remaining: 0, extra: 90, monthAllDone: true })).toBe('今月のチート分、貯熱完了！')
       const zero = { ...base, target: 0, remaining: 0, breakdown: { ...base.breakdown, plannedShare: 0 } }
       expect(describeTodayShareToast({ ...zero, extra: 120 })).toBe('今日は ＋120kcal 貯めました')
-      const prior = { ...base, saved: 0, remaining: 0, breakdown: { ...base.breakdown, priorExtra: 180 } }
-      expect(describeTodayShareToast(prior)).toBe('前に多めに貯めた分で、今日の分は足りています')
-      // 前の多め ＋ 今日貯めた分でちょうど
-      const mixed = { ...base, saved: 80, remaining: 0, breakdown: { ...base.breakdown, priorExtra: 100 } }
-      expect(describeTodayShareToast(mixed)).toBe('今日の分、貯まりました')
+      expect(describeTodayShareToast({ ...base, saved: 0, remaining: 180 })).toBe('今日の分まで、あと180kcal')
     })
   })
 })
@@ -2764,5 +2864,108 @@ describe('すきまチートのワンタップ（v2.8.2）', () => {
       { genre: 'alcohol', name: 'ビール350ml', kcal: 140 },
       { genre: 'sweets', name: 'せんべい3枚', kcal: 150 },
     ])
+  })
+})
+
+describe('その日の中身（v2.8.4）', () => {
+  const slotTargets = [
+    { slot: 'morning' as const, kcal: 400 },
+    { slot: 'lunch' as const, kcal: 600 },
+    { slot: 'dinner' as const, kcal: 800 },
+  ]
+  const row = (over: Partial<MonthlyWantRow>): MonthlyWantRow => ({
+    id: 'r',
+    user_id: 'u',
+    kind: 'other',
+    scheduled_date: '2026-12-05',
+    times_per_week: null,
+    label: 'チート',
+    is_active: true,
+    created_at: '2026-12-05T03:00:00Z',
+    cheat_type: 'addon',
+    replace_slot: null,
+    items: null,
+    total_kcal: 0,
+    ...over,
+  })
+  const exLog = (over: Partial<ExerciseLogRow>): ExerciseLogRow => ({
+    id: 'e',
+    user_id: 'u',
+    log_date: '2026-12-05',
+    exercise_type: 'walking',
+    minutes: 45,
+    steps: null,
+    points: 225,
+    created_at: '2026-12-05T10:00:00Z',
+    ...over,
+  })
+
+  it('0kcalの食事のチートは「いつもの昼ごはんの範囲」。すきまチートは0でも kcal', () => {
+    expect(describeCheatCost('lunch', 0)).toBe('いつもの昼ごはんの範囲')
+    expect(describeCheatCost('morning', 0)).toBe('いつもの朝ごはんの範囲')
+    expect(describeCheatCost('dinner', 0)).toBe('いつもの夜ごはんの範囲')
+    expect(describeCheatCost('lunch', 180)).toBe('180kcal')
+    expect(describeCheatCost('extra', 2380)).toBe('2,380kcal')
+    expect(describeCheatCost('extra', 0)).toBe('0kcal')
+  })
+
+  it('/?date= は7日前〜今日の正しい日付だけ。それ以外は今日', () => {
+    const today = '2026-12-05'
+    expect(parseViewDateParam('2026-12-03', today)).toBe('2026-12-03')
+    expect(parseViewDateParam('2026-11-28', today)).toBe('2026-11-28') // 7日前
+    expect(parseViewDateParam('2026-11-27', today)).toBe(today) // 8日前
+    expect(parseViewDateParam('2026-12-06', today)).toBe(today) // 未来
+    expect(parseViewDateParam('2026-02-30', '2026-03-02')).toBe('2026-03-02') // ない日
+    expect(parseViewDateParam('20261203', today)).toBe(today)
+    expect(parseViewDateParam('abc', today)).toBe(today)
+    expect(parseViewDateParam(null, today)).toBe(today)
+  })
+
+  it('「12月5日（土）」', () => {
+    expect(formatMonthDayWeekdayJa('2026-12-05')).toBe('12月5日（土）')
+  })
+
+  it('うごための書き方', () => {
+    expect(formatExerciseChip({ exercise_type: 'walking', minutes: 45, steps: null })).toBe('🚶45分')
+    expect(describeExerciseLine({ exercise_type: 'walking', minutes: 45, steps: null })).toBe('🚶 ウォーキング 45分')
+  })
+
+  it('体重・朝昼夜・すきまチート・うごため・貯めた分をまとめる', () => {
+    const date = '2026-12-05'
+    const wants = [
+      row({ id: 'lunch', cheat_type: 'replace', replace_slot: 'lunch', label: 'ダブルバーガー＋ポテトM', total_kcal: 550 }),
+      row({ id: 'extra', label: 'ワイン1本×4＋レモンサワー', total_kcal: 2380 }),
+      row({ id: 'other-day', scheduled_date: '2026-12-06', total_kcal: 500 }),
+    ]
+    const mealLogs: MealLogRow[] = [
+      { id: 'm1', user_id: 'u', log_date: date, slot: 'morning', choice: 'light', created_at: '' },
+      { id: 'm2', user_id: 'u', log_date: date, slot: 'lunch', choice: 'hearty', created_at: '' },
+      { id: 'm3', user_id: 'u', log_date: '2026-12-04', slot: 'dinner', choice: 'normal', created_at: '' },
+    ]
+    const d = buildDayDetail({
+      date,
+      wants,
+      mealLogs,
+      exerciseLogs: [exLog({}), exLog({ id: 'e2', log_date: '2026-12-04' })],
+      weightLogs: [{ measured_at: date, weight_kg: 82.4 }, { measured_at: '2026-12-04', weight_kg: 82.9 }],
+      slotTargets,
+    })
+    expect(d.weightKg).toBe(82.4)
+    expect(d.meals.map((m) => [m.slot, m.choice, m.cheats.map((c) => c.key)])).toEqual([
+      ['morning', 'light', []],
+      ['lunch', 'hearty', ['lunch']], // 品つきがあるので hearty の300は出さない
+      ['dinner', null, []],
+    ])
+    expect(d.meals[1].cheats[0].costKcal).toBe(0)
+    expect(describeCheatCost(d.meals[1].cheats[0].place, d.meals[1].cheats[0].costKcal)).toBe('いつもの昼ごはんの範囲')
+    expect(d.extras.map((c) => c.costKcal)).toEqual([2380])
+    expect(d.exercises.map((l) => l.id)).toEqual(['e'])
+    expect(d.savedKcal).toBe(150 + 225)
+  })
+
+  it('体重の記録がない日は null', () => {
+    const d = buildDayDetail({ date: '2026-12-05', wants: [], mealLogs: [], exerciseLogs: [], weightLogs: [], slotTargets })
+    expect(d.weightKg).toBeNull()
+    expect(d.meals.every((m) => m.choice === null && m.cheats.length === 0)).toBe(true)
   })
 })

@@ -33,6 +33,7 @@ import {
   calcMonthCheatStatus,
   getCheatLoadFrom,
   calcWeekSummary,
+  describeCheatCost,
   describeWeekEarned,
   detectNewlyCleared,
   formatDateJST,
@@ -206,7 +207,7 @@ export default function LogPage() {
                                 <span className="text-stone-500 ml-2">{CHEAT_PLACE_LABELS[entry.cheat.place]}</span>
                                 {entry.cheat.row && <span className="text-stone-400 ml-2">{getCheatName(entry.cheat)}</span>}
                               </span>
-                              <span className="text-stone-400 shrink-0 ml-2">{kcal(entry.kcal)}</span>
+                              <span className="text-stone-400 shrink-0 ml-2">{describeCheatCost(entry.cheat.place, entry.kcal)}</span>
                             </li>
                           ) : (
                             <li key={entry.log.id}>

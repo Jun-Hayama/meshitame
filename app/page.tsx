@@ -1,7 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { BottomNav } from '@/components/BottomNav'
 import {
@@ -25,7 +25,10 @@ import {
   calcExercisePoints,
   calcMealSlotTargets,
   calcTodayShare,
-  describeDayExercises,
+  describeCheatCost,
+  describePlannedShareLine,
+  getCheatRowName,
+  parseViewDateParam,
   calcMonthCheatStatus,
   getCheatLoadFrom,
   calcWeightAverage,
@@ -42,6 +45,7 @@ import {
   getCheatKind,
   getCheatPlace,
   getCheatRowEmoji,
+  getMonthlyWantRowCost,
   getRecordableDateRange,
   isRecordableDate,
   isWeightRisingThreeWeeks,
@@ -98,8 +102,26 @@ function extraChipLabel(row: MonthlyWantRow): string {
   return `${getCheatItemEmojis([row])}${row.label ?? ''}`
 }
 
+// /?date=YYYY-MM-DD で開ける（v2.8.4。チートのタブの「この日の記録を開く」）。useSearchParams は Suspense の中で使う
 export default function Home() {
+  return (
+    <Suspense fallback={<LoadingScreen />}>
+      <HomeContent />
+    </Suspense>
+  )
+}
+
+function LoadingScreen() {
+  return (
+    <div className="flex items-center justify-center min-h-screen bg-stone-950">
+      <div className="text-amber-400 text-lg">読み込み中...</div>
+    </div>
+  )
+}
+
+function HomeContent() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [goal, setGoal] = useState<GoalPlanRow | null>(null)
@@ -109,7 +131,10 @@ export default function Home() {
   const [exerciseLogs, setExerciseLogs] = useState<ExerciseLogRow[]>([])
   const [weightLogs, setWeightLogs] = useState<WeightLog[]>([])
   const [picker, setPicker] = useState<PickerState | null>(null)
-  const [exerciseSheet, setExerciseSheet] = useState<{ initial?: { type: ExerciseType; minutes: number } } | null>(null)
+  const [exerciseSheet, setExerciseSheet] = useState<{
+    initial?: { type: ExerciseType; minutes: number }
+    editing?: ExerciseLogRow
+  } | null>(null)
   const [showTargets, setShowTargets] = useState(false)
   // 登録の確認メールを別のブラウザで開いて、誘いのトークンが見つからなかったとき（18章）
   const [lostInvite, setLostInvite] = useState(false)
@@ -137,8 +162,8 @@ export default function Home() {
   const weightFrom = addDaysToDateStr(today, -(WEIGHT_AVG_DAYS * WEIGHT_RISING_WEEKS + WEIGHT_AVG_DAYS - 1))
   const weightLoadFrom = weightFrom < recordRange.min ? weightFrom : recordRange.min
 
-  // 表示中の日（7日前〜今日）。記録はこの日付で保存する
-  const [viewDate, setViewDate] = useState(today)
+  // 表示中の日（7日前〜今日）。記録はこの日付で保存する。/?date= があればその日（範囲外・形が違うときは今日）
+  const [viewDate, setViewDate] = useState(() => parseViewDateParam(searchParams.get('date'), today))
   const isToday = viewDate === today
 
   useEffect(() => {
@@ -233,6 +258,9 @@ export default function Home() {
     [viewDate, slotTargets]
   )
   const share = useMemo(() => shareFor(wants, mealLogs, exerciseLogs), [shareFor, wants, mealLogs, exerciseLogs])
+
+  // カードの下の1行（v2.8.4）：表示している日が予定のチートの日なら
+  const plannedLine = describePlannedShareLine(share.plannedToday, isToday)
 
   // すきまチートのワンタップの3つ（v2.8.2）
   const quickCheats = useMemo(() => pickQuickCheatItems(wants, today), [wants, today])
@@ -513,13 +541,7 @@ export default function Home() {
     if (show) setToast({ message: WEIGHT_REASSURE_MESSAGE, durationMs: WEIGHT_REASSURE_TOAST_MS })
   }
 
-  if (loading || (goal && !pace)) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-stone-950">
-        <div className="text-amber-400 text-lg">読み込み中...</div>
-      </div>
-    )
-  }
+  if (loading || (goal && !pace)) return <LoadingScreen />
 
   // 目標がないときはふつう /setup に移るので、ここに来るのは目標の読み込みに失敗したときだけ
   if (!goal) {
@@ -633,6 +655,8 @@ export default function Home() {
         {/* 今日の分（v2.8.2）。月の詳しいことはチートのタブ */}
         <section className="mb-8">
           <TodayShareCard share={share} isToday={isToday} onOpenMonth={() => router.push('/wants')} />
+          {/* 予定のチートの日（v2.8.4）：そのチートを月末まで1日いくらずつ貯めるか。むくみの1行より上 */}
+          {plannedLine && <p className="text-stone-400 text-xs mt-2 px-1">{plannedLine}</p>}
           {/* 戻り予報（17章）：今日がむくみやすい日のときだけ。カードの枠の外 */}
           {isToday && todayWaterHeavy && (
             <p className="text-stone-400 text-xs mt-2 px-1">{describeWaterTodayLine(today)}</p>
@@ -659,29 +683,44 @@ export default function Home() {
           <div className="space-y-3">
             {SLOTS.map(({ slot, label }) => {
               const selected = choiceFor(slot)
-              const emojis = getCheatItemEmojis(mealCheatRows(slot))
+              const cheatRows = mealCheatRows(slot)
+              const emojis = getCheatItemEmojis(cheatRows)
               return (
-                <div key={slot} className="bg-stone-900 rounded-2xl px-4 py-3 flex items-center gap-3">
-                  <p className="text-sm font-medium w-5 shrink-0">{label}</p>
-                  <div className="flex gap-2 flex-1 min-w-0">
-                    {CHOICES.map((choice) => (
-                      <button
-                        key={choice}
-                        type="button"
-                        disabled={savingSlot === slot}
-                        onClick={() => chooseMeal(slot, choice)}
-                        className={`flex-1 min-w-0 py-2 rounded-xl text-xs truncate ${
-                          selected === choice ? 'bg-amber-400 text-stone-950 font-bold' : 'bg-stone-800 text-stone-400'
-                        }`}
-                      >
-                        {MEAL_CHOICE_EMOJI[choice]}
-                        {MEAL_CHOICE_LABELS[choice]}
-                        {choice === 'hearty' && selected === 'hearty' && emojis && (
-                          <span className="ml-1 text-[11px]">{emojis}</span>
-                        )}
-                      </button>
-                    ))}
+                <div key={slot} className="bg-stone-900 rounded-2xl px-4 py-3">
+                  <div className="flex items-center gap-3">
+                    <p className="text-sm font-medium w-5 shrink-0">{label}</p>
+                    <div className="flex gap-2 flex-1 min-w-0">
+                      {CHOICES.map((choice) => (
+                        <button
+                          key={choice}
+                          type="button"
+                          disabled={savingSlot === slot}
+                          onClick={() => chooseMeal(slot, choice)}
+                          className={`flex-1 min-w-0 py-2 rounded-xl text-xs truncate ${
+                            selected === choice ? 'bg-amber-400 text-stone-950 font-bold' : 'bg-stone-800 text-stone-400'
+                          }`}
+                        >
+                          {MEAL_CHOICE_EMOJI[choice]}
+                          {MEAL_CHOICE_LABELS[choice]}
+                          {choice === 'hearty' && selected === 'hearty' && emojis && (
+                            <span className="ml-1 text-[11px]">{emojis}</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  {/* 品つきの🔥チート（v2.8.4）：品名と数える kcal。押すと直す */}
+                  {cheatRows.map((row) => (
+                    <button
+                      key={row.id}
+                      type="button"
+                      onClick={() => setPicker({ target: { kind: 'meal', date: viewDate, slot }, editing: row, canRemove: true })}
+                      className="block w-full text-left text-xs text-stone-400 mt-2 pl-8 truncate"
+                    >
+                      {getCheatRowEmoji(row)} {getCheatRowName(row)}・
+                      {describeCheatCost(slot, getMonthlyWantRowCost(row, slotTargets))}
+                    </button>
+                  ))}
                 </div>
               )
             })}
@@ -690,7 +729,8 @@ export default function Home() {
           <div className="mt-6">
             <QuickExerciseRow
               isToday={isToday}
-              summary={describeDayExercises(exerciseLogs.filter((l) => l.log_date === viewDate))}
+              logs={exerciseLogs.filter((l) => l.log_date === viewDate)}
+              onEdit={(log) => setExerciseSheet({ editing: log })}
               exercises={quickExercises}
               saving={savingExercise}
               onQuick={saveQuickExercise}
@@ -778,10 +818,18 @@ export default function Home() {
           userId={userId}
           logDate={viewDate}
           initial={exerciseSheet.initial}
+          editing={exerciseSheet.editing}
           onClose={() => setExerciseSheet(null)}
           onSaved={(row) => {
+            const editing = !!exerciseSheet.editing
             setExerciseSheet(null)
-            applyChange({ exercises: [...exerciseLogs, row] }, { kind: 'exercise', log: row })
+            const exercises = [...exerciseLogs.filter((l) => l.id !== row.id), row]
+            // 直したときは今日の分のトーストは出さない（足したときだけ）
+            applyChange({ exercises }, editing ? undefined : { kind: 'exercise', log: row })
+          }}
+          onDeleted={(id) => {
+            setExerciseSheet(null)
+            applyChange({ exercises: exerciseLogs.filter((l) => l.id !== id) })
           }}
         />
       )}

@@ -22,13 +22,14 @@ import {
   buildCheatLabel,
   calcDailyIntakeFromPace,
   calcMealSlotTargets,
+  describeCheatCost,
   getCheatKind,
   getCheatPlace,
   getMonthlyWantRowCost,
   sortCheatItemsByUsage,
   sumCheatItemsKcal,
 } from '@/lib/calories'
-import { HEARTY_CHEAT_PT, TAMEMESHI_PT } from '@/lib/calorieConstants'
+import { BIG_CHEAT_KCAL, HEARTY_CHEAT_PT, TAMEMESHI_PT } from '@/lib/calorieConstants'
 import { useReducePace } from '@/lib/reducePace'
 import { CHEAT_GENRES, CHEAT_GENRE_MAP, CHEAT_ITEMS, type CheatGenre, type CheatItem } from '@/lib/cheatItems'
 
@@ -411,7 +412,8 @@ export function CheatItemPicker({
           ) : (
             <>
               <p className="text-amber-400 text-sm font-medium">
-                数えるのは {costKcal.toLocaleString('ja-JP')}kcal
+                {/* 食事のチートで目安以下のときは「いつもの昼ごはんの範囲」（v2.8.4） */}
+                {costKcal === 0 && isMeal ? describeCheatCost(place, 0) : `数えるのは ${describeCheatCost(place, costKcal)}`}
                 {costKcal > 0 && (
                   <span className="text-stone-400 text-xs font-normal ml-2">
                     {MEAL_CHOICE_EMOJI.light}
@@ -429,6 +431,14 @@ export function CheatItemPicker({
         </div>
 
         {error && <p className="text-rose-400 text-sm mb-3">{error}</p>}
+
+        {/* 大きいチート（v2.8.4）：合計が1,500kcalを超えるときだけ、保存ボタンのすぐ上に品名と合計 */}
+        {totalKcal > BIG_CHEAT_KCAL && (
+          <p className="flex items-baseline justify-between gap-3 text-base text-amber-400 font-bold mb-3">
+            <span className="min-w-0 break-words">{buildCheatLabel(selections)}</span>
+            <span className="shrink-0 tabular-nums">{totalKcal.toLocaleString('ja-JP')}kcal</span>
+          </p>
+        )}
 
         <button
           type="button"

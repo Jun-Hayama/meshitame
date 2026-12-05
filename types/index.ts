@@ -310,19 +310,36 @@ export interface MonthCheatStatus {
 
 // 今日の分（calcTodayShare）。kcal はすべて0以上
 export interface TodayShare {
-  target: number // 表示する今日の分（前に多めに貯めた分は引かない。v2.8.3）
+  target: number // 今日の分（予定の1日分 ＋ 当日のチート ＋ 前の日までの足りない分）
   saved: number // その日に貯めた分
-  remaining: number // あと◯kcal（今日の分 − 前の多めを当てた量 − 貯めた分）
-  extra: number // 多めに貯めた分（前の多めを当てた量 ＋ 貯めた分 − 今日の分）
+  remaining: number // あと◯kcal（今日の分 − 貯めた分）
+  extra: number // 多めに貯めた分（貯めた分 − 今日の分。次の日には持ち越さない。v2.8.4）
   breakdown: {
     plannedShare: number // 予定のチートの分（先月からの持ち越しも含む）
     sameDay: number // その日に足したチート
-    carryOver: number // 前の日までの残り
-    priorExtra: number // これまでに多めに貯めた分のうち、今日の分に当てた量（今日の分が上限）
+    carryOver: number // 前の日までの足りない分
   }
-  nextCarry: number // 次の日に乗る残り（今日の分 − 貯めた分。マイナスは多めに貯めた分）
+  nextCarry: number // 次の日に乗る足りない分（max(0, 今日の分 − 貯めた分)）
   monthAllDone: boolean // その日までにわかっている今月のチートの分が、ぜんぶ貯まった
   hasCheats: boolean // その日までにわかっている今月のチートが1件以上ある
+  plannedToday: PlannedShareOfDay[] // その日が予定の日のチート（前の日までに入れたもの。v2.8.4）
+}
+
+// 予定のチート1件の、その日の1日分（v2.8.4。カードの下の1行）
+export interface PlannedShareOfDay {
+  cheat: MonthCheat
+  share: number // そのチートのその日の分（splitPlannedShare）
+  spillsOver: boolean // 月末まで7日未満で配りきれず、翌月に回る分がある
+}
+
+// その日の中身（v2.8.4。チートのタブのカレンダーの日のシート）
+export interface DayDetail {
+  date: string
+  weightKg: number | null
+  meals: { slot: MealSlot; choice: MealChoice | null; cheats: MonthCheat[] }[] // cheats があれば🔥チート。choice が null なら記録なし
+  extras: MonthCheat[] // すきまチート
+  exercises: ExerciseLogRow[] // 記録した順
+  savedKcal: number // その日に貯めた分
 }
 
 // ===== v2.6.2 ◯月のチートのカード（16-追記 v2.6.2） =====
